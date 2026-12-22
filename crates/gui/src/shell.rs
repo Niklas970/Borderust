@@ -103,7 +103,7 @@ mod tray {
         fn icon_pixmap(&self) -> Vec<Icon> {
             // It wants the opacity first.
             let mut data = ICON.to_vec();
-            for pixel in data.chunks_exact_mut(4) {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 pixel.rotate_right(1);
             }
             let (width, height) = (ICON_SIZE.cast_signed(), ICON_SIZE.cast_signed());

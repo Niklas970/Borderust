@@ -665,6 +665,7 @@ fn scroll(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Settings;
 
     #[test]
     fn every_pixel_is_reachable() {
@@ -680,7 +681,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "moves the real mouse"]
     async fn the_real_pointer_follows() {
-        let mouse = open(Edge::Right).unwrap();
+        let mouse = open(Watch::new(vec![], &Settings::default())).unwrap();
         for position in [0.2, 0.8] {
             let target = mouse.screen.entry(Edge::Right, position);
             mouse.commands.send(DeviceCommand::MoveTo(target)).unwrap();
