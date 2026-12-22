@@ -1,0 +1,24 @@
+[package]
+name = "grenzmaus"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Eine Maus und Tastatur für Windows und Linux"
+repository = "https://github.com/Niklas970/grenzmaus"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+postcard = { version = "1", features = ["use-std"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal", "io-util"] }
+
+[dev-dependencies]
+tempfile = "3"
