@@ -80,6 +80,11 @@ impl MotionChannel {
         protocol::decode(&bytes)
     }
 
+    /// Resolves once the link is gone, for whatever reason.
+    pub async fn closed(&self) {
+        self.0.closed().await;
+    }
+
     pub fn close(&self) {
         self.0.close(0u32.into(), b"");
     }

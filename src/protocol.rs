@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Raised on every incompatible change to the types in this module.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -22,6 +22,17 @@ pub enum Edge {
     Right,
     Top,
     Bottom,
+}
+
+impl Edge {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +51,7 @@ pub enum Message {
         version: u16,
         name: String,
     },
-    /// The pointer crosses into the receiver's screen. `position` is the place
+    /// The pointer crosses into the receiver's screen at `edge`. `position` is the place
     /// along the edge, from 0.0 (top or left) to 1.0. `turn` ties the
     /// following [`Motion`] datagrams to this visit.
     Enter {
@@ -48,15 +59,22 @@ pub enum Message {
         edge: Edge,
         position: f32,
     },
-    /// The visit is over. The receiver releases every held key and button.
+    /// The visiting side ends the visit, or the visited side refuses it. Every
+    /// held key and button is released.
     Leave {
         turn: u32,
+    },
+    /// The pointer left the visited screen again, at `position` along the edge
+    /// it came from.
+    Return {
+        turn: u32,
+        position: f32,
     },
     Button {
         button: Button,
         pressed: bool,
     },
-    /// Wheel movement in 1/120 of a notch, the unit Windows and libei use.
+    /// Wheel movement in 1/120 of a notch, positive to the right and down.
     Scroll {
         x: i32,
         y: i32,
@@ -82,6 +100,7 @@ impl fmt::Debug for Message {
             Self::Hello { .. } => "Hello",
             Self::Enter { .. } => "Enter",
             Self::Leave { .. } => "Leave",
+            Self::Return { .. } => "Return",
             Self::Button { .. } => "Button",
             Self::Scroll { .. } => "Scroll",
             Self::Key { .. } => "Key",
