@@ -10,5 +10,6 @@ pub mod meeting;
 pub mod pairing;
 pub mod protocol;
 pub mod screen;
+pub mod session;
 pub mod share;
 pub mod tls;

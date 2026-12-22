@@ -21,6 +21,8 @@ use crate::{
 pub trait Ask {
     fn same_code(&mut self, peer: &str, code: &str) -> impl Future<Output = Result<bool>>;
     fn edge(&mut self, peer: &str) -> impl Future<Output = Result<Edge>>;
+    /// Everything is answered here, only the other user is still missing.
+    fn wait_for_peer(&mut self, peer: &str);
 }
 
 /// Runs on both sides at once. The caller is the one who opened the link.
@@ -71,7 +73,7 @@ pub async fn pair(
     // The peer may confirm first or give up while the user is still reading.
     let mut early = None;
     let own_edge = {
-        tokio::pin!(answers);
+        let mut answers = Box::pin(answers);
         let confirmation = link.receiver.receive();
         tokio::pin!(confirmation);
         loop {
@@ -80,7 +82,8 @@ pub async fn pair(
                     let own_edge = own_edge?;
                     link.sender.send(&Message::PairConfirm { edge: own_edge }).await?;
                     if early.is_none() {
-                        println!("Warte auf die Bestätigung an {name}");
+                        drop(answers);
+                        ask.wait_for_peer(&name);
                         early = Some(confirmation.await);
                     }
                     break own_edge;

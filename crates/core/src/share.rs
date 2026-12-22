@@ -10,8 +10,18 @@ use crate::{
     protocol::Edge,
 };
 
+/// What the user may want to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sharing {
+    /// No connection to the peer.
+    Waiting,
+    /// Connected, the own mouse is on its own screen.
+    Home,
+    /// The own mouse controls the peer.
+    Away,
+}
+
 struct ActiveLink {
-    peer_name: String,
     sender: Sender,
     motion: MotionChannel,
     inbox: UnboundedReceiver<Input>,
@@ -23,7 +33,6 @@ impl ActiveLink {
         tokio::spawn(read_messages(link.receiver, outbox.clone()));
         tokio::spawn(read_motions(link.motion.clone(), outbox));
         Self {
-            peer_name: link.peer_name,
             sender: link.sender,
             motion: link.motion,
             inbox,
@@ -61,11 +70,19 @@ async fn next_input(link: &mut Option<ActiveLink>) -> Input {
     }
 }
 
-/// Shares the mouse until the access to it is lost. A new link replaces the
+/// Shares the mouse until `links` closes or the access to the mouse is lost,
+/// which is an error. Reports every change to `watcher`. A new link replaces the
 /// previous one, because the peer only reconnects when the old one is dead.
-pub async fn run(mut mouse: Mouse, edge: Edge, mut links: Receiver<Link>) -> Result<()> {
+pub async fn run(
+    mut mouse: Mouse,
+    edge: Edge,
+    mut links: Receiver<Link>,
+    mut watcher: impl FnMut(Sharing),
+) -> Result<()> {
     let mut engine = Engine::new(edge, mouse.screen);
     let mut link: Option<ActiveLink> = None;
+    let mut last = Sharing::Waiting;
+    watcher(last);
     loop {
         let input = tokio::select! {
             event = mouse.events.recv() => match event {
@@ -73,19 +90,30 @@ pub async fn run(mut mouse: Mouse, edge: Edge, mut links: Receiver<Link>) -> Res
                 None => bail!("Zugriff auf die Maus verloren"),
             },
             input = next_input(&mut link) => input,
-            Some(new) = links.recv() => {
-                println!("Verbunden mit {}", new.peer_name);
+            new = links.recv() => {
+                let Some(new) = new else {
+                    // Leaves neither a hidden mouse nor a held button behind.
+                    apply(engine.handle(Input::LinkLost), &mouse.commands, &mut link).await;
+                    return Ok(());
+                };
                 apply(engine.handle(Input::LinkLost), &mouse.commands, &mut None).await;
                 link = Some(ActiveLink::new(new));
                 Input::LinkUp
             }
         };
-        if matches!(input, Input::LinkLost)
-            && let Some(lost) = link.take()
-        {
-            println!("Verbindung zu {} getrennt", lost.peer_name);
+        if matches!(input, Input::LinkLost) {
+            link = None;
         }
         apply(engine.handle(input), &mouse.commands, &mut link).await;
+        let now = match &link {
+            None => Sharing::Waiting,
+            Some(_) if engine.is_visiting() => Sharing::Away,
+            Some(_) => Sharing::Home,
+        };
+        if now != last {
+            last = now;
+            watcher(now);
+        }
     }
 }
 

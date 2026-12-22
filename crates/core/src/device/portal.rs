@@ -57,7 +57,6 @@ const BUTTONS: [(u32, Button); 5] = [
 const SCROLL_UNITS_PER_PIXEL: f32 = 120.0 / 15.0;
 
 pub async fn open(edge: Edge, dir: &Path) -> Result<Mouse> {
-    println!("Bitte bestätige die Abfragen auf dem Bildschirm, falls welche erscheinen.");
     let (ready_in, ready) = oneshot::channel();
     let dir = dir.to_owned();
     // The libei types must stay on one thread, so they get their own.
@@ -73,7 +72,7 @@ pub async fn open(edge: Edge, dir: &Path) -> Result<Mouse> {
                     let control = Control::open(&dir).await?;
                     anyhow::Ok((capture, control))
                 };
-                let (capture, control) = match opened.await {
+                let (mut capture, mut control) = match opened.await {
                     Ok(opened) => opened,
                     Err(error) => {
                         let _ = ready_in.send(Err(error));
@@ -87,17 +86,20 @@ pub async fn open(edge: Edge, dir: &Path) -> Result<Mouse> {
                     events,
                     commands,
                 }));
-                if let Err(error) = run(capture, control, events_in, commands_out).await {
+                if let Err(error) = run(&mut capture, &mut control, events_in, commands_out).await {
                     eprintln!("{error:#}");
                 }
+                // The desktop keeps the sessions until they are closed.
+                let _ = capture.session.close().await;
+                let _ = control.session.close().await;
             });
         })?;
     ready.await.context("Mausabfrage abgebrochen")?
 }
 
 async fn run(
-    mut capture: Capture,
-    mut control: Control,
+    capture: &mut Capture,
+    control: &mut Control,
     events: UnboundedSender<CaptureEvent>,
     mut commands: UnboundedReceiver<DeviceCommand>,
 ) -> Result<()> {
@@ -333,8 +335,7 @@ fn barrier_line(monitor: &Rect, edge: Edge) -> (i32, i32, i32, i32) {
 }
 
 struct Control {
-    /// Closing the session would end the control.
-    _session: Session<RemoteDesktop>,
+    session: Session<RemoteDesktop>,
     connection: Connection,
     events: EiConvertEventStream,
     pointer: Option<Device>,
@@ -363,7 +364,7 @@ impl Control {
         let fd = portal.connect_to_eis(&session, Default::default()).await?;
         let (connection, events) = libei(fd, ContextType::Sender).await?;
         let mut control = Self {
-            _session: session,
+            session,
             connection,
             events,
             pointer: None,

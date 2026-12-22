@@ -17,7 +17,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
     Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
-    System::LibraryLoader::GetModuleHandleW,
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{
@@ -28,13 +28,13 @@ use windows_sys::Win32::{
             MOUSEINPUT, SendInput, VK_ESCAPE, VK_LWIN, VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GetCursorPos, GetMessageW, GetSystemMetrics, HC_ACTION,
-            KBDLLHOOKSTRUCT, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, SetTimer,
-            SetWindowsHookExW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-            WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN,
-            WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+            CallNextHookEx, GetCursorPos, GetMessageW, GetSystemMetrics, HC_ACTION, HHOOK,
+            KBDLLHOOKSTRUCT, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SetCursorPos, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+            WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+            WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+            WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
         },
     },
 };
@@ -113,8 +113,13 @@ pub fn open(edge: Edge) -> Result<Mouse> {
             run_hooks(hook, &ready_in);
         }
     })?;
-    ready.recv().context("Mausabfrage nicht gestartet")??;
-    tokio::spawn(execute_commands(shared, commands_out));
+    let thread = ready.recv().context("Mausabfrage nicht gestartet")??;
+    tokio::spawn(async move {
+        execute_commands(&shared, commands_out).await;
+        shared.release(None);
+        // SAFETY: plain function call. The thread fetches messages.
+        unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
+    });
     Ok(Mouse {
         screen,
         events,
@@ -122,23 +127,29 @@ pub fn open(edge: Edge) -> Result<Mouse> {
     })
 }
 
-fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<()>>) {
-    // The hooks live until the process ends, and so does their state.
+fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<u32>>) {
+    // A few bytes for each time sharing starts, in return for simple callbacks.
     HOOK.with(|slot| *slot.borrow_mut() = Some(Box::leak(Box::new(hook))));
     // SAFETY: both callbacks have the signature Windows expects and live in
     // this module, whose handle is passed along.
-    let installed = unsafe {
+    let hooks = unsafe {
         let module = GetModuleHandleW(null());
-        !SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), module, 0).is_null()
-            && !SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module, 0).is_null()
-            && SetTimer(null_mut(), 0, SCREEN_CHECK_MS, None) != 0
+        [
+            SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), module, 0),
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module, 0),
+        ]
     };
+    // SAFETY: plain function call, the timer belongs to this thread.
+    let installed = hooks.iter().all(|hook| !hook.is_null())
+        && unsafe { SetTimer(null_mut(), 0, SCREEN_CHECK_MS, None) } != 0;
     if !installed {
         let error = std::io::Error::last_os_error();
+        remove(hooks);
         let _ = ready.send(Err(error).context("Windows erlaubt keine Mausabfrage"));
         return;
     }
-    let _ = ready.send(Ok(()));
+    // SAFETY: plain function call.
+    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
 
     let mut message = MSG::default();
     // Low-level hooks are only called while their thread fetches messages.
@@ -147,6 +158,14 @@ fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<()>>) {
         if message.message == WM_TIMER {
             check_screen();
         }
+    }
+    remove(hooks);
+}
+
+fn remove(hooks: [HHOOK; 2]) {
+    for hook in hooks.into_iter().filter(|hook| !hook.is_null()) {
+        // SAFETY: the hook was installed by this thread and is removed once.
+        unsafe { UnhookWindowsHookEx(hook) };
     }
 }
 
@@ -329,7 +348,7 @@ fn read_screen() -> Result<Screen> {
     Screen::new(monitors)
 }
 
-async fn execute_commands(shared: Arc<Shared>, mut commands: UnboundedReceiver<DeviceCommand>) {
+async fn execute_commands(shared: &Shared, mut commands: UnboundedReceiver<DeviceCommand>) {
     let mut failed = false;
     while let Some(command) = commands.recv().await {
         let sent = match command {

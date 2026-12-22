@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" role="img" aria-label="Borderust Logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b323a"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd9b0"/>
+      <stop offset="1" stop-color="#ff8a1f"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.28"/>
+  <g fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M27 15H13a4 4 0 0 0-4 4v20a4 4 0 0 0 4 4h14M14 50h10" stroke="#58646f"/>
+    <path d="M37 15h14a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4h-1M42 50h8" stroke="#00e676"/>
+  </g>
+  <path d="M25 19l0 27 6.300-5.900 4.300 9.900 4.900-2.100-4.300-9.700 8.800-.2z" fill="url(#arrow)" stroke="#000" stroke-opacity="0.75" stroke-width="1.600" stroke-linejoin="round"/>
+</svg>

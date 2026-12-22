@@ -5,13 +5,13 @@ use std::{
     time::Duration,
 };
 
-use borderust::{
+use borderust_core::{
     device::{CaptureEvent, DeviceCommand, Mouse},
     identity::Identity,
     link::{Link, Port},
     protocol::{Button, Edge},
     screen::{Rect, Screen},
-    share,
+    share::{self, Sharing},
     tls::Trust,
 };
 use tokio::{
@@ -25,6 +25,7 @@ struct Computer {
     commands: UnboundedReceiver<DeviceCommand>,
     links: mpsc::Sender<Link>,
     task: JoinHandle<anyhow::Result<()>>,
+    states: UnboundedReceiver<Sharing>,
 }
 
 impl Computer {
@@ -43,11 +44,16 @@ impl Computer {
             events,
             commands: commands_in,
         };
+        let (states_in, states) = unbounded_channel();
+        let watcher = move |state| {
+            let _ = states_in.send(state);
+        };
         Self {
+            states,
             mouse: events_in,
             commands,
             links,
-            task: tokio::spawn(share::run(mouse, edge, links_out)),
+            task: tokio::spawn(share::run(mouse, edge, links_out, watcher)),
         }
     }
 
@@ -129,4 +135,35 @@ async fn sharing_ends_without_a_mouse() {
     drop(a.mouse);
     let result = timeout(Duration::from_secs(5), a.task).await;
     assert!(result.unwrap().unwrap().is_err());
+}
+
+#[tokio::test]
+async fn the_window_learns_where_the_mouse_is() {
+    let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
+    let _ports = join(&a, &b).await;
+    a.cross(&mut b).await;
+    for expected in [Sharing::Waiting, Sharing::Home, Sharing::Away] {
+        assert_eq!(a.states.recv().await, Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn a_pause_releases_held_buttons() {
+    let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
+    let _ports = join(&a, &b).await;
+    a.cross(&mut b).await;
+    let button = Button::Left;
+    let press = CaptureEvent::Button {
+        button,
+        pressed: true,
+    };
+    a.mouse.send(press).unwrap();
+    b.next().await;
+    drop(b.links);
+    b.task.await.unwrap().unwrap();
+    let released = DeviceCommand::Button {
+        button,
+        pressed: false,
+    };
+    assert_eq!(b.commands.recv().await, Some(released));
 }

@@ -1,0 +1,17 @@
+---
+name: Bug report
+about: Something does not work
+labels: bug
+---
+
+**What happened?**
+
+**What did you expect?**
+
+**Steps to reproduce**
+
+**Borderust version** (top right in the window):
+
+**Both systems** (Windows version, Linux distribution, KDE Plasma version):
+
+**Screens** (number, resolution and scaling on each computer):

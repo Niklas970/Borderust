@@ -1,0 +1,57 @@
+name: Build
+
+# Builds the Windows setup and the Linux program. Used by "Test build" and
+# "Release", so both ship exactly the same thing.
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Version to show, e.g. 0.1.0 or 0.1.0.3 for a test build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BORDERUST_BUILD_NAME: ${{ inputs.name }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p borderust
+      - name: Build setup
+        run: |
+          choco install nsis -y --no-progress
+          "/c/Program Files (x86)/NSIS/makensis.exe" -V2 \
+            "-DVERSION=$BORDERUST_BUILD_NAME" \
+            "-DEXE=$(cygpath -aw target/release/borderust.exe)" \
+            "-DOUTFILE=$(cygpath -w "$PWD/Borderust_${BORDERUST_BUILD_NAME}_x64-setup.exe")" \
+            installer/borderust.nsi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: borderust-windows
+          path: Borderust_*_x64-setup.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p borderust
+      - run: cp target/release/borderust borderust-linux-x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: borderust-linux
+          path: borderust-linux-x86_64
+          if-no-files-found: error

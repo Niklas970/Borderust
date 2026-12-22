@@ -58,6 +58,11 @@ impl Engine {
         }
     }
 
+    /// Whether the own mouse currently controls the peer.
+    pub fn is_visiting(&self) -> bool {
+        matches!(self.state, State::Visiting { .. })
+    }
+
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
         match input {
             Input::Capture(event) => self.captured(event),

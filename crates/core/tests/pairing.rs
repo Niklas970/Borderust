@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use borderust::{
+use borderust_core::{
     config::Peer,
     identity::Identity,
     link::{Link, Port},
@@ -43,6 +43,8 @@ impl Ask for User {
         self.asked_for_edge = true;
         Ok(Edge::Right)
     }
+
+    fn wait_for_peer(&mut self, _peer: &str) {}
 }
 
 struct Pair {

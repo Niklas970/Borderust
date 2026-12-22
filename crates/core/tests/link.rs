@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
-use borderust::{
+use borderust_core::{
     identity::Identity,
     link::Port,
     protocol::{Message, Motion},
