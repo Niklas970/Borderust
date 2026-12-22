@@ -1,5 +1,5 @@
-//! TLS 1.3 setup in which both sides accept exactly one known certificate.
-//! There is no certificate authority; the fingerprint is the trust anchor.
+//! TLS 1.3 setup in which both sides show a certificate. There is no
+//! certificate authority; the fingerprint is the trust anchor.
 
 use std::sync::Arc;
 
@@ -17,20 +17,38 @@ use rustls::{
 
 use crate::identity::{Fingerprint, Identity};
 
-const ALPN: &[u8] = b"grenzmaus";
+/// Whom to accept as a peer. Either way the peer must own its private key.
+#[derive(Debug, Clone, Copy)]
+pub enum Trust {
+    Only(Fingerprint),
+    /// For pairing, where the user compares a code afterwards.
+    Anyone,
+}
+
+impl Trust {
+    /// Keeps pairing and sharing apart, so they never talk past each other.
+    fn alpn(self) -> Vec<Vec<u8>> {
+        let name: &[u8] = match self {
+            Self::Only(_) => b"borderust",
+            Self::Anyone => b"borderust-pairing",
+        };
+        vec![name.to_vec()]
+    }
+}
 
 #[derive(Debug)]
-struct PinnedPeer {
-    trusted: Fingerprint,
+struct PeerVerifier {
+    trust: Trust,
     provider: Arc<CryptoProvider>,
 }
 
-impl PinnedPeer {
+impl PeerVerifier {
     fn check(&self, cert: &CertificateDer<'_>) -> Result<(), Error> {
-        if Fingerprint::of(cert) == self.trusted {
-            Ok(())
-        } else {
-            Err(CertificateError::ApplicationVerificationFailure.into())
+        match self.trust {
+            Trust::Only(trusted) if Fingerprint::of(cert) != trusted => {
+                Err(CertificateError::ApplicationVerificationFailure.into())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -57,7 +75,7 @@ fn tls12_refused() -> Error {
     PeerIncompatible::Tls13RequiredForQuic.into()
 }
 
-impl ServerCertVerifier for PinnedPeer {
+impl ServerCertVerifier for PeerVerifier {
     fn verify_server_cert(
         &self,
         cert: &CertificateDer<'_>,
@@ -92,7 +110,7 @@ impl ServerCertVerifier for PinnedPeer {
     }
 }
 
-impl ClientCertVerifier for PinnedPeer {
+impl ClientCertVerifier for PeerVerifier {
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
         &[]
     }
@@ -129,32 +147,32 @@ impl ClientCertVerifier for PinnedPeer {
     }
 }
 
-fn pinned(trusted: Fingerprint) -> (Arc<CryptoProvider>, Arc<PinnedPeer>) {
+fn verifier(trust: Trust) -> (Arc<CryptoProvider>, Arc<PeerVerifier>) {
     let provider = Arc::new(aws_lc_rs::default_provider());
-    let verifier = Arc::new(PinnedPeer {
-        trusted,
+    let verifier = Arc::new(PeerVerifier {
+        trust,
         provider: provider.clone(),
     });
     (provider, verifier)
 }
 
-pub fn client_config(identity: &Identity, trusted: Fingerprint) -> Result<QuicClientConfig> {
-    let (provider, verifier) = pinned(trusted);
+pub fn client_config(identity: &Identity, trust: Trust) -> Result<QuicClientConfig> {
+    let (provider, verifier) = verifier(trust);
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = trust.alpn();
     Ok(config.try_into()?)
 }
 
-pub fn server_config(identity: &Identity, trusted: Fingerprint) -> Result<QuicServerConfig> {
-    let (provider, verifier) = pinned(trusted);
+pub fn server_config(identity: &Identity, trust: Trust) -> Result<QuicServerConfig> {
+    let (provider, verifier) = verifier(trust);
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = trust.alpn();
     Ok(config.try_into()?)
 }

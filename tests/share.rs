@@ -1,14 +1,18 @@
 //! Two computers with simulated mice, joined by a real encrypted link.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
+};
 
-use grenzmaus::{
+use borderust::{
     device::{CaptureEvent, DeviceCommand, Mouse},
     identity::Identity,
-    link,
+    link::{Link, Port},
     protocol::{Button, Edge},
     screen::{Rect, Screen},
     share,
+    tls::Trust,
 };
 use tokio::{
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -19,7 +23,7 @@ use tokio::{
 struct Computer {
     mouse: UnboundedSender<CaptureEvent>,
     commands: UnboundedReceiver<DeviceCommand>,
-    links: mpsc::Sender<link::Link>,
+    links: mpsc::Sender<Link>,
     task: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -71,28 +75,21 @@ impl Computer {
     }
 }
 
-async fn join(a: &Computer, b: &Computer) -> (quinn::Endpoint, quinn::Endpoint) {
+async fn join(a: &Computer, b: &Computer) -> (Port, Port) {
     let (id_a, id_b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let localhost = (Ipv4Addr::LOCALHOST, 0).into();
-    let server = link::listen(localhost, &id_a, id_b.fingerprint()).unwrap();
-    let addr = server.local_addr().unwrap();
-    let (accepted, connected) = tokio::join!(
-        async { link::accept(server.accept().await.unwrap()).await.unwrap() },
-        async {
-            link::connect(addr, &id_b, id_a.fingerprint())
-                .await
-                .unwrap()
-        },
-    );
-    a.links.send(accepted).await.unwrap();
-    b.links.send(connected.1).await.unwrap();
-    (server, connected.0)
+    let port_a = Port::open(0, &id_a, Trust::Only(id_b.fingerprint())).unwrap();
+    let port_b = Port::open(0, &id_b, Trust::Only(id_a.fingerprint())).unwrap();
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port_a.number().unwrap());
+    let (accepted, connected) = tokio::join!(port_a.accept(), port_b.connect(addr));
+    a.links.send(accepted.unwrap()).await.unwrap();
+    b.links.send(connected.unwrap()).await.unwrap();
+    (port_a, port_b)
 }
 
 #[tokio::test]
 async fn the_mouse_visits_and_returns() {
     let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
-    let _endpoints = join(&a, &b).await;
+    let _ports = join(&a, &b).await;
     assert!(matches!(a.cross(&mut b).await, DeviceCommand::MoveTo(_)));
 
     let click = |pressed| CaptureEvent::Button {
@@ -122,7 +119,7 @@ async fn a_dead_peer_gives_the_mouse_back() {
     let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
     let (_server, client) = join(&a, &b).await;
     a.cross(&mut b).await;
-    client.close(0u32.into(), b"");
+    client.close().await;
     assert_eq!(a.next().await, DeviceCommand::Release { at: None });
 }
 

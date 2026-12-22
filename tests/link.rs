@@ -1,30 +1,37 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddrV4};
 
-use anyhow::Result;
-use grenzmaus::{
-    identity::{Fingerprint, Identity},
-    link::{self, Link},
+use borderust::{
+    identity::Identity,
+    link::Port,
     protocol::{Message, Motion},
+    tls::Trust,
 };
-use tokio::task::JoinHandle;
 
-/// Accepts one connection from the computer with the `trusted` fingerprint.
-fn serve(identity: &Identity, trusted: Fingerprint) -> (SocketAddr, JoinHandle<Result<Link>>) {
-    let endpoint = link::listen((Ipv4Addr::LOCALHOST, 0).into(), identity, trusted).unwrap();
-    let addr = endpoint.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let incoming = endpoint.accept().await.expect("endpoint closed");
-        link::accept(incoming).await
-    });
-    (addr, task)
+fn open(identity: &Identity, trust: Trust) -> (Port, SocketAddrV4) {
+    let port = Port::open(0, identity, trust).unwrap();
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.number().unwrap());
+    (port, addr)
+}
+
+fn only(identity: &Identity) -> Trust {
+    Trust::Only(identity.fingerprint())
+}
+
+fn identity() -> Identity {
+    Identity::generate().unwrap()
 }
 
 #[tokio::test]
 async fn paired_computers_exchange_data() {
-    let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let (addr, server) = serve(&a, b.fingerprint());
-    let (_endpoint, mut client) = link::connect(addr, &b, a.fingerprint()).await.unwrap();
-    let mut server = server.await.unwrap().unwrap();
+    let (a, b) = (identity(), identity());
+    let (port_a, addr) = open(&a, only(&b));
+    let (port_b, addr_b) = open(&b, only(&a));
+    let (server, client) = tokio::join!(port_a.accept(), port_b.connect(addr));
+    let (mut server, mut client) = (server.unwrap(), client.unwrap());
+    assert_eq!(server.peer, b.fingerprint());
+    assert_eq!(client.peer, a.fingerprint());
+    // The peer can be called back at the address it called from.
+    assert_eq!(server.address, addr_b);
 
     let key = Message::Key {
         code: 30,
@@ -40,32 +47,28 @@ async fn paired_computers_exchange_data() {
     };
     server.motion.send(motion).unwrap();
     assert_eq!(client.motion.receive().await.unwrap(), motion);
-}
 
-#[tokio::test]
-async fn client_refuses_an_unknown_server() {
-    let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let stranger = Identity::generate().unwrap();
-    let (addr, _server) = serve(&stranger, b.fingerprint());
-    assert!(link::connect(addr, &b, a.fingerprint()).await.is_err());
-}
-
-#[tokio::test]
-async fn server_refuses_an_unknown_client() {
-    let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let stranger = Identity::generate().unwrap();
-    let (addr, server) = serve(&a, b.fingerprint());
-    let client = link::connect(addr, &stranger, a.fingerprint()).await;
-    assert!(client.is_err());
-    assert!(server.await.unwrap().is_err());
-}
-
-#[tokio::test]
-async fn a_closed_link_ends_the_receiver() {
-    let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let (addr, server) = serve(&a, b.fingerprint());
-    let (_endpoint, client) = link::connect(addr, &b, a.fingerprint()).await.unwrap();
-    let mut server = server.await.unwrap().unwrap();
     client.motion.close();
     assert!(server.receiver.receive().await.is_err());
+}
+
+#[tokio::test]
+async fn strangers_are_refused() {
+    let (a, b, stranger) = (identity(), identity(), identity());
+    // The caller, the called or both expect somebody else.
+    for (trust_a, trust_b) in [
+        (only(&stranger), only(&a)),
+        (only(&b), only(&stranger)),
+        (only(&stranger), only(&stranger)),
+        // One is pairing, the other is not.
+        (Trust::Anyone, only(&a)),
+        (only(&b), Trust::Anyone),
+    ] {
+        let (port_a, addr) = open(&a, trust_a);
+        let (port_b, _) = open(&b, trust_b);
+        tokio::select! {
+            _ = port_a.accept() => panic!("{trust_a:?} accepted {trust_b:?}"),
+            link = port_b.connect(addr) => assert!(link.is_err()),
+        }
+    }
 }

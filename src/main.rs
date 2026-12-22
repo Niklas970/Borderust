@@ -1,252 +1,234 @@
 use std::{
-    net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
-    time::{Duration, Instant},
+    io::{self, Write},
+    net::{Ipv4Addr, SocketAddrV4},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    thread,
+    time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand};
-use grenzmaus::{
+use anyhow::{Context, Result, bail};
+use borderust::{
+    config::Peer,
     device,
-    identity::{Fingerprint, Identity},
-    link::{self, Link},
-    protocol::{Edge, Message, Motion},
+    discovery::Discovery,
+    identity::Identity,
+    link::Port,
+    meeting,
+    pairing::{self, Ask},
+    protocol::Edge,
     share,
+    tls::Trust,
 };
+use clap::{Parser, Subcommand};
 use tokio::sync::mpsc;
 
 const DEFAULT_PORT: u16 = 24850;
-const PINGS: u64 = 20;
-const MOTIONS: u16 = 200;
-const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+const HINT_DELAY: Duration = Duration::from_secs(15);
 
-/// Eine Maus und Tastatur für Windows und Linux.
+/// Eine Maus für Windows und Linux. Ohne Befehl: koppeln, falls nötig, und
+/// dann die Maus teilen.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
     /// Ordner für Schlüssel und Einstellungen
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
+    /// UDP-Port dieses Rechners
+    #[arg(long, global = true, default_value_t = DEFAULT_PORT)]
+    port: u16,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Zeigt den Fingerabdruck dieses Rechners
-    Id,
-    /// Teilt die Maus mit dem anderen Rechner
-    Share {
-        /// Seite, auf der der andere Bildschirm steht: links, rechts, oben oder unten
-        #[arg(long, value_parser = parse_edge)]
-        edge: Edge,
-        /// Fingerabdruck des anderen Rechners
-        #[arg(long)]
-        trust: Fingerprint,
-        /// Adresse des wartenden Rechners mit Port. Ohne sie wartet dieser hier
-        #[arg(long)]
-        connect: Option<SocketAddr>,
-        #[arg(long, default_value_t = DEFAULT_PORT, conflicts_with = "connect")]
-        port: u16,
-    },
-    /// Wartet auf eine Verbindungsprüfung, ohne die Maus zu teilen
-    Listen {
-        /// Fingerabdruck des anderen Rechners
-        #[arg(long)]
-        trust: Fingerprint,
-        #[arg(long, default_value_t = DEFAULT_PORT)]
-        port: u16,
-    },
-    /// Prüft die Verbindung zum anderen Rechner
-    Check {
-        /// Adresse mit Port, zum Beispiel 192.168.1.20:24850
-        addr: SocketAddr,
-        /// Fingerabdruck des anderen Rechners
-        #[arg(long)]
-        trust: Fingerprint,
+    /// Koppelt neu und ersetzt den bisherigen Rechner
+    Pair {
+        /// Adresse des anderen Rechners, falls er nicht gefunden wird
+        #[arg(long, value_parser = parse_address)]
+        address: Option<SocketAddrV4>,
     },
 }
 
-fn parse_edge(text: &str) -> Result<Edge> {
-    Ok(match text {
-        "links" => Edge::Left,
-        "rechts" => Edge::Right,
-        "oben" => Edge::Top,
-        "unten" => Edge::Bottom,
-        _ => bail!("erlaubt sind links, rechts, oben und unten"),
-    })
+fn parse_address(text: &str) -> Result<SocketAddrV4> {
+    if let Ok(ip) = text.parse::<Ipv4Addr>() {
+        return Ok(SocketAddrV4::new(ip, DEFAULT_PORT));
+    }
+    text.parse()
+        .context("erwartet wird eine Adresse wie 192.168.1.20")
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let result = tokio::select! {
+        result = run(cli) => result,
+        result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+    };
+    let Err(error) = result else {
+        return ExitCode::SUCCESS;
+    };
+    eprintln!("Fehler: {error:#}");
+    #[cfg(windows)]
+    keep_window_open();
+    ExitCode::FAILURE
+}
+
+/// After a double click the window would vanish together with the message.
+#[cfg(windows)]
+fn keep_window_open() {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut list = [0u32; 2];
+    // SAFETY: the list is valid for writing and its length is correct.
+    if unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) } == 1 {
+        eprintln!("Zum Schließen Enter drücken");
+        let _ = io::stdin().read_line(&mut String::new());
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
     let dir = match cli.config_dir {
         Some(dir) => dir,
         None => dirs::config_dir()
             .context("Kein Konfigurationsordner gefunden, bitte --config-dir angeben")?
-            .join("grenzmaus"),
+            .join("borderust"),
     };
     let identity = Identity::load_or_create(&dir)?;
-    match cli.command {
-        Command::Id => println!("{}", identity.fingerprint()),
-        Command::Share {
-            edge,
-            trust,
-            connect,
-            port,
-        } => {
-            let mouse = device::open(edge, &dir).await?;
-            let (links_in, links) = mpsc::channel(1);
-            tokio::select! {
-                result = share::run(mouse, edge, links) => result?,
-                result = async {
-                    match connect {
-                        Some(addr) => keep_connected(addr, &identity, trust, links_in).await,
-                        None => accept_links(port, &identity, trust, links_in).await,
-                    }
-                } => result?,
-                result = tokio::signal::ctrl_c() => result?,
-            }
-        }
-        Command::Listen { trust, port } => listen(port, &identity, trust).await?,
-        Command::Check { addr, trust } => check(addr, &identity, trust).await?,
-    }
-    Ok(())
+    let known = Peer::load(&dir)?;
+    let peer = match (cli.command, known) {
+        (None, Some(peer)) => peer,
+        (None, None) => pair(cli.port, &identity, None, &dir).await?,
+        (Some(Command::Pair { address }), _) => pair(cli.port, &identity, address, &dir).await?,
+    };
+    share_mouse(cli.port, &identity, &peer, &dir).await
 }
 
-async fn accept_links(
+fn discover(identity: &Identity, port: &Port, pairing: bool) -> Result<Option<Discovery>> {
+    match Discovery::start(identity.fingerprint(), port.number()?, pairing) {
+        Ok(discovery) => Ok(Some(discovery)),
+        // The other computer may still find us, or we know its address.
+        Err(error) => {
+            eprintln!("{error:#}");
+            Ok(None)
+        }
+    }
+}
+
+async fn pair(
     port: u16,
     identity: &Identity,
-    trust: Fingerprint,
-    links: mpsc::Sender<Link>,
-) -> Result<()> {
-    let endpoint = link::listen((Ipv4Addr::UNSPECIFIED, port).into(), identity, trust)?;
-    println!("Warte auf Port {port}, Abbruch mit Strg+C");
-    while let Some(incoming) = endpoint.accept().await {
-        let addr = incoming.remote_address();
-        let links = links.clone();
-        // A stranger who connects slowly must not block the real peer.
-        tokio::spawn(async move {
-            match link::accept(incoming).await {
-                Ok(link) => drop(links.send(link).await),
-                Err(error) => eprintln!("{addr}: {error:#}"),
-            }
-        });
-    }
-    Ok(())
+    address: Option<SocketAddrV4>,
+    dir: &Path,
+) -> Result<Peer> {
+    let own = identity.fingerprint();
+    let port = Port::open(port, identity, Trust::Anyone)?;
+    let discovery = discover(identity, &port, true)?;
+    println!("Suche den anderen Rechner. Starte Borderust jetzt auch dort.");
+    let hint = async {
+        tokio::time::sleep(HINT_DELAY).await;
+        println!(
+            "Noch nichts gefunden. War der andere Rechner schon gekoppelt, starte dort \
+             \"borderust pair\".\nSonst hilft \"borderust pair --address ADRESSE\" mit der \
+             Adresse des anderen Rechners."
+        );
+        std::future::pending().await
+    };
+    let (link, is_caller) = tokio::select! {
+        met = meeting::meet_stranger(&port, own, discovery, address) => met?,
+        () = hint => bail!("Suche abgebrochen"),
+    };
+    let peer = pairing::pair(link, own, is_caller, &mut Console::start()).await?;
+    peer.save(dir)?;
+    port.close().await;
+    println!("Gekoppelt mit {}", peer.name);
+    Ok(peer)
 }
 
-async fn keep_connected(
-    addr: SocketAddr,
-    identity: &Identity,
-    trust: Fingerprint,
-    links: mpsc::Sender<Link>,
-) -> Result<()> {
-    println!("Verbinde mit {addr}, Abbruch mit Strg+C");
-    let mut last_error = String::new();
-    loop {
-        match link::connect(addr, identity, trust).await {
-            Ok((_endpoint, link)) => {
-                last_error.clear();
-                let connection = link.motion.clone();
-                links.send(link).await?;
-                connection.closed().await;
-            }
-            Err(error) => {
-                // Once is enough while the other computer is switched off.
-                let error = format!("{error:#}");
-                if error != last_error {
-                    eprintln!("{error}. Neuer Versuch läuft.");
-                    last_error = error;
+async fn share_mouse(port: u16, identity: &Identity, peer: &Peer, dir: &Path) -> Result<()> {
+    let port = Port::open(port, identity, Trust::Only(peer.fingerprint))?;
+    let mouse = device::open(peer.edge, dir).await?;
+    let discovery = discover(identity, &port, false)?;
+    println!(
+        "{} steht {}. Warte auf die Verbindung, Ende mit Strg+C.",
+        peer.name,
+        edge_name(peer.edge)
+    );
+    let (links_in, links) = mpsc::channel(1);
+    let own = identity.fingerprint();
+    tokio::select! {
+        result = share::run(mouse, peer.edge, links) => result,
+        result = meeting::stay_connected(&port, own, discovery, peer, links_in) => result,
+    }
+}
+
+fn edge_name(edge: Edge) -> &'static str {
+    match edge {
+        Edge::Left => "links",
+        Edge::Right => "rechts",
+        Edge::Top => "oben",
+        Edge::Bottom => "unten",
+    }
+}
+
+/// Asks questions in the terminal.
+struct Console {
+    lines: mpsc::Receiver<String>,
+}
+
+impl Console {
+    fn start() -> Self {
+        let (lines_in, lines) = mpsc::channel(1);
+        // Reading blocks and cannot be cancelled, so it gets its own thread.
+        thread::spawn(move || {
+            for line in io::stdin().lines() {
+                let Ok(line) = line else { break };
+                if lines_in.blocking_send(line).is_err() {
+                    break;
                 }
             }
-        }
-        tokio::time::sleep(RECONNECT_DELAY).await;
+        });
+        Self { lines }
     }
-}
 
-async fn listen(port: u16, identity: &Identity, trust: Fingerprint) -> Result<()> {
-    let endpoint = link::listen((Ipv4Addr::UNSPECIFIED, port).into(), identity, trust)?;
-    println!("Warte auf Port {port}, Abbruch mit Strg+C");
-    loop {
-        tokio::select! {
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
-                tokio::spawn(async move {
-                    let addr = incoming.remote_address();
-                    match link::accept(incoming).await {
-                        Ok(link) => answer(link).await,
-                        Err(error) => eprintln!("{addr}: {error:#}"),
-                    }
-                });
-            }
-            result = tokio::signal::ctrl_c() => {
-                result?;
-                break;
+    async fn ask<T>(&mut self, question: &str, parse: impl Fn(&str) -> Option<T>) -> Result<T> {
+        loop {
+            print!("{question} ");
+            io::stdout().flush()?;
+            let line = self.lines.recv().await.context("Keine Eingabe möglich")?;
+            if let Some(answer) = parse(line.trim().to_lowercase().as_str()) {
+                return Ok(answer);
             }
         }
     }
-    endpoint.close(0u32.into(), b"");
-    endpoint.wait_idle().await;
-    Ok(())
 }
 
-/// Answers pings until the peer hangs up, then reports what arrived.
-async fn answer(mut link: Link) {
-    println!("Verbunden mit {}", link.peer_name);
-    let motion = link.motion.clone();
-    let counter = tokio::spawn(async move {
-        let mut count = 0;
-        while motion.receive().await.is_ok() {
-            count += 1;
-        }
-        count
-    });
-    while let Ok(message) = link.receiver.receive().await {
-        if let Message::Ping { nonce } = message
-            && link.sender.send(&Message::Pong { nonce }).await.is_err()
-        {
-            break;
-        }
-    }
-    link.motion.close();
-    let count = counter.await.unwrap_or(0);
-    println!(
-        "{} getrennt, {count} Testbewegungen empfangen",
-        link.peer_name
-    );
-}
-
-async fn check(addr: SocketAddr, identity: &Identity, trust: Fingerprint) -> Result<()> {
-    let (endpoint, mut link) = link::connect(addr, identity, trust).await?;
-    println!("Verschlüsselt verbunden mit {}", link.peer_name);
-
-    for _ in 0..MOTIONS {
-        link.motion.send(Motion {
-            turn: 0,
-            dx: 1.0,
-            dy: 0.0,
-        })?;
-        tokio::time::sleep(Duration::from_millis(1)).await;
+impl Ask for Console {
+    async fn same_code(&mut self, peer: &str, code: &str) -> Result<bool> {
+        println!("\nGefunden: {peer}\n\n    Code: {code}\n");
+        self.ask(
+            "Zeigen beide Rechner denselben Code? [j/n]",
+            |line| match line {
+                "j" | "ja" | "y" | "yes" => Some(true),
+                "n" | "nein" | "no" => Some(false),
+                _ => None,
+            },
+        )
+        .await
     }
 
-    let mut slowest = Duration::ZERO;
-    let mut total = Duration::ZERO;
-    for nonce in 0..PINGS {
-        let start = Instant::now();
-        link.sender.send(&Message::Ping { nonce }).await?;
-        let reply = link.receiver.receive().await?;
-        ensure!(reply == Message::Pong { nonce }, "Unerwartete Antwort");
-        let elapsed = start.elapsed();
-        total += elapsed;
-        slowest = slowest.max(elapsed);
+    async fn edge(&mut self, peer: &str) -> Result<Edge> {
+        let question = format!(
+            "Wo steht der Bildschirm von {peer}, von diesem Rechner aus? \
+             [links/rechts/oben/unten]"
+        );
+        self.ask(&question, |line| match line {
+            "l" | "links" => Some(Edge::Left),
+            "r" | "rechts" => Some(Edge::Right),
+            "o" | "oben" => Some(Edge::Top),
+            "u" | "unten" => Some(Edge::Bottom),
+            _ => None,
+        })
+        .await
     }
-    println!(
-        "Antwortzeit im Mittel {:.2} ms, höchstens {:.2} ms",
-        total.as_secs_f64() * 1000.0 / PINGS as f64,
-        slowest.as_secs_f64() * 1000.0
-    );
-    link.motion.close();
-    endpoint.wait_idle().await;
-    Ok(())
 }

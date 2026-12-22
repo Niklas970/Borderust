@@ -1,25 +1,47 @@
 //! The encrypted connection between two computers, built on QUIC.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream, TransportConfig};
+use rustls::pki_types::CertificateDer;
+use tokio::task::JoinSet;
 
 use crate::{
     identity::{Fingerprint, Identity},
     protocol::{self, MAX_MESSAGE_SIZE, Message, Motion, PROTOCOL_VERSION},
-    tls,
+    tls::{self, Trust},
 };
 
 /// After this long without a sign of life the link counts as lost. Kept short
 /// because the pointer must return to its own screen when the peer vanishes.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 const KEEP_ALIVE: Duration = Duration::from_millis(800);
+const FINISH_TIMEOUT: Duration = Duration::from_secs(1);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Trying again cannot fix this, so callers should give up and say so.
+#[derive(Debug)]
+pub struct VersionMismatch;
+
+impl fmt::Display for VersionMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Auf beiden Rechnern muss dieselbe Version von Borderust laufen")
+    }
+}
+
+impl std::error::Error for VersionMismatch {}
 
 /// An established link whose peer has proven its identity.
 #[derive(Debug)]
 pub struct Link {
+    pub peer: Fingerprint,
+    pub address: SocketAddrV4,
     pub peer_name: String,
     pub sender: Sender,
     pub receiver: Receiver,
@@ -45,6 +67,13 @@ impl Sender {
             .write_all(&frame)
             .await
             .context("Verbindung beim Senden verloren")
+    }
+
+    /// Waits a moment until everything sent so far has arrived.
+    pub async fn finish(&mut self) {
+        if self.0.finish().is_ok() {
+            let _ = tokio::time::timeout(FINISH_TIMEOUT, self.0.stopped()).await;
+        }
     }
 }
 
@@ -100,47 +129,71 @@ fn transport() -> Result<Arc<TransportConfig>> {
     Ok(Arc::new(config))
 }
 
-/// Opens a port that accepts only the computer with the `trusted` fingerprint.
-pub fn listen(addr: SocketAddr, identity: &Identity, trusted: Fingerprint) -> Result<Endpoint> {
-    let tls = tls::server_config(identity, trusted)?;
-    let mut config = quinn::ServerConfig::with_crypto(Arc::new(tls));
-    config.transport_config(transport()?);
-    Endpoint::server(config, addr).with_context(|| format!("Port {addr} nicht verfügbar"))
+/// The network port of this computer. Accepts and opens links alike, so the
+/// peer can always call back at the address it sees.
+pub struct Port {
+    endpoint: Endpoint,
+    client: quinn::ClientConfig,
 }
 
-pub async fn accept(incoming: Incoming) -> Result<Link> {
-    let connection = incoming.await.context("Gegenstelle abgelehnt")?;
+impl Port {
+    pub fn open(port: u16, identity: &Identity, trust: Trust) -> Result<Self> {
+        let mut server =
+            quinn::ServerConfig::with_crypto(Arc::new(tls::server_config(identity, trust)?));
+        server.transport_config(transport()?);
+        let mut client = quinn::ClientConfig::new(Arc::new(tls::client_config(identity, trust)?));
+        client.transport_config(transport()?);
+        let endpoint = Endpoint::server(server, (Ipv4Addr::UNSPECIFIED, port).into())
+            .with_context(|| format!("Port {port} ist belegt. Läuft Borderust schon?"))?;
+        Ok(Self { endpoint, client })
+    }
+
+    pub fn number(&self) -> Result<u16> {
+        Ok(self.endpoint.local_addr()?.port())
+    }
+
+    /// Waits for the first caller who is trusted.
+    pub async fn accept(&self) -> Result<Link> {
+        // A stranger who connects slowly must not block the real peer.
+        let mut attempts = JoinSet::new();
+        loop {
+            tokio::select! {
+                incoming = self.endpoint.accept() => {
+                    let incoming = incoming.context("Netzwerk-Port geschlossen")?;
+                    attempts.spawn(accept(incoming));
+                }
+                Some(Ok(Ok(link))) = attempts.join_next() => return Ok(link),
+            }
+        }
+    }
+
+    pub async fn connect(&self, addr: SocketAddrV4) -> Result<Link> {
+        let connection = self
+            .endpoint
+            .connect_with(self.client.clone(), addr.into(), "borderust")?
+            .await
+            .with_context(|| format!("{addr} nicht erreichbar oder nicht vertraut"))?;
+        within_hello_timeout(async {
+            let (send, receive) = connection.open_bi().await?;
+            greet(connection.clone(), send, receive).await
+        })
+        .await
+    }
+
+    /// Tells the peer that this computer is leaving.
+    pub async fn close(&self) {
+        self.endpoint.close(0u32.into(), b"");
+        self.endpoint.wait_idle().await;
+    }
+}
+
+async fn accept(incoming: Incoming) -> Result<Link> {
+    let connection = incoming.await?;
     within_hello_timeout(async {
         let (send, receive) = connection.accept_bi().await?;
         greet(connection.clone(), send, receive).await
     })
     .await
-}
-
-/// The endpoint must stay alive as long as the link is in use.
-pub async fn connect(
-    addr: SocketAddr,
-    identity: &Identity,
-    trusted: Fingerprint,
-) -> Result<(Endpoint, Link)> {
-    let mut config = quinn::ClientConfig::new(Arc::new(tls::client_config(identity, trusted)?));
-    config.transport_config(transport()?);
-    let local: SocketAddr = if addr.is_ipv4() {
-        ([0, 0, 0, 0], 0).into()
-    } else {
-        ([0u16; 8], 0).into()
-    };
-    let endpoint = Endpoint::client(local)?;
-    let connection = endpoint
-        .connect_with(config, addr, "grenzmaus")?
-        .await
-        .with_context(|| format!("{addr} nicht erreichbar oder nicht vertraut"))?;
-    let link = within_hello_timeout(async {
-        let (send, receive) = connection.open_bi().await?;
-        greet(connection.clone(), send, receive).await
-    })
-    .await?;
-    Ok((endpoint, link))
 }
 
 async fn within_hello_timeout(greeting: impl Future<Output = Result<Link>>) -> Result<Link> {
@@ -161,12 +214,20 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
     let Message::Hello { version, name } = receiver.receive().await? else {
         bail!("Gegenstelle hat sich nicht vorgestellt");
     };
-    ensure!(
-        version == PROTOCOL_VERSION,
-        "Protokollversion {version} passt nicht zu {PROTOCOL_VERSION}. \
-         Installiere auf beiden Rechnern dieselbe Version."
-    );
+    if version != PROTOCOL_VERSION {
+        return Err(VersionMismatch.into());
+    }
+    let peer = connection
+        .peer_identity()
+        .and_then(|identity| identity.downcast::<Vec<CertificateDer>>().ok())
+        .and_then(|certs| certs.first().map(Fingerprint::of))
+        .context("Gegenstelle hat sich nicht ausgewiesen")?;
+    let SocketAddr::V4(address) = connection.remote_address() else {
+        bail!("IPv6 wird noch nicht unterstützt");
+    };
     Ok(Link {
+        peer,
+        address,
         // The name ends up in a terminal, so it must not carry control codes.
         peer_name: name.chars().filter(|c| !c.is_control()).take(64).collect(),
         sender,
@@ -175,7 +236,7 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
     })
 }
 
-fn host_name() -> String {
+pub fn host_name() -> String {
     #[cfg(windows)]
     let name = std::env::var("COMPUTERNAME").ok();
     #[cfg(not(windows))]

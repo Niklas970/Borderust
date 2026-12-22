@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Raised on every incompatible change to the types in this module.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -51,6 +51,19 @@ pub enum Message {
         version: u16,
         name: String,
     },
+    /// Pairing, step 1: binds the caller to its random number unseen.
+    PairCommit {
+        hash: [u8; 32],
+    },
+    /// Pairing, steps 2 and 3: the random number itself.
+    PairNonce {
+        nonce: [u8; 32],
+    },
+    /// Pairing, last step: the user has confirmed the code. The caller also
+    /// says on which of its sides the receiver's screen lies.
+    PairConfirm {
+        edge: Option<Edge>,
+    },
     /// The pointer crosses into the receiver's screen at `edge`. `position` is the place
     /// along the edge, from 0.0 (top or left) to 1.0. `turn` ties the
     /// following [`Motion`] datagrams to this visit.
@@ -85,12 +98,6 @@ pub enum Message {
         code: u16,
         pressed: bool,
     },
-    Ping {
-        nonce: u64,
-    },
-    Pong {
-        nonce: u64,
-    },
 }
 
 /// Written by hand so that logging a message can never reveal what is typed.
@@ -98,14 +105,15 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Hello { .. } => "Hello",
+            Self::PairCommit { .. } => "PairCommit",
+            Self::PairNonce { .. } => "PairNonce",
+            Self::PairConfirm { .. } => "PairConfirm",
             Self::Enter { .. } => "Enter",
             Self::Leave { .. } => "Leave",
             Self::Return { .. } => "Return",
             Self::Button { .. } => "Button",
             Self::Scroll { .. } => "Scroll",
             Self::Key { .. } => "Key",
-            Self::Ping { .. } => "Ping",
-            Self::Pong { .. } => "Pong",
         })
     }
 }
@@ -157,7 +165,7 @@ mod tests {
                 code: 30,
                 pressed: false,
             },
-            Message::Ping { nonce: u64::MAX },
+            Message::PairNonce { nonce: [7; 32] },
         ];
         for message in messages {
             let decoded: Message = decode(&encode(&message).unwrap()).unwrap();
@@ -169,7 +177,7 @@ mod tests {
     fn broken_input_is_an_error() {
         assert!(decode::<Message>(&[]).is_err());
         assert!(decode::<Message>(&[200, 1, 2]).is_err());
-        let mut bytes = encode(&Message::Ping { nonce: 1 }).unwrap();
+        let mut bytes = encode(&Message::Leave { turn: 1 }).unwrap();
         bytes.push(0);
         assert!(decode::<Message>(&bytes).is_err());
     }

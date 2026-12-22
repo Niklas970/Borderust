@@ -157,7 +157,6 @@ impl Engine {
             Message::Scroll { x, y } if matches!(self.state, State::Visited { .. }) => {
                 vec![Output::Device(DeviceCommand::Scroll { x, y })]
             }
-            Message::Ping { nonce } => vec![Output::Send(Message::Pong { nonce })],
             _ => vec![],
         }
     }

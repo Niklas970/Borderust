@@ -10,12 +10,16 @@ const CERT_FILE: &str = "identity.crt";
 const KEY_FILE: &str = "identity.key";
 
 /// SHA-256 of a certificate. Two computers trust each other by fingerprint.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
     pub fn of(cert: &CertificateDer<'_>) -> Self {
         Self(Sha256::digest(cert).into())
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
@@ -63,7 +67,7 @@ pub struct Identity {
 
 impl Identity {
     pub fn generate() -> Result<Self> {
-        let pair = rcgen::generate_simple_self_signed(["grenzmaus".to_owned()])
+        let pair = rcgen::generate_simple_self_signed(["borderust".to_owned()])
             .context("Schlüsselpaar nicht erzeugbar")?;
         Ok(Self {
             cert: pair.cert.der().clone(),

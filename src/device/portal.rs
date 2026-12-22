@@ -39,7 +39,7 @@ use crate::{
     screen::{Point, Rect, Screen},
 };
 
-const NAME: &str = "grenzmaus";
+const NAME: &str = "borderust";
 const CAPTURE_TOKEN: &str = "portal-capture.token";
 const CONTROL_TOKEN: &str = "portal-control.token";
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(5);

@@ -31,8 +31,8 @@ jobs:
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v7
         with:
-          name: grenzmaus-${{ runner.os }}
+          name: borderust-${{ runner.os }}
           path: |
-            target/release/grenzmaus
-            target/release/grenzmaus.exe
+            target/release/borderust
+            target/release/borderust.exe
           if-no-files-found: error
