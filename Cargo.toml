@@ -5,6 +5,6 @@ members = ["crates/core", "crates/gui"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/Niklas970/Borderust"

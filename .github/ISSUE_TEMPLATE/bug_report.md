@@ -10,7 +10,7 @@ labels: bug
 
 **Steps to reproduce**
 
-**Borderust version** (top right in the window):
+**Borderust version** (at the top of the window):
 
 **Both systems** (Windows version, Linux distribution, KDE Plasma version):
 

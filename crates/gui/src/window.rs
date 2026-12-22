@@ -1,59 +1,134 @@
 //! The window: shows what the session reports and passes answers back.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    path::PathBuf,
+};
 
 use borderust_core::{
+    autostart,
+    config::{Config, Settings},
+    engine::Place,
+    identity::Fingerprint,
     protocol::Edge,
+    selftest::{Check, Outcome},
     session::{Command, DEFAULT_PORT, Status},
-    share::Sharing,
+    share::{Computer, LinkState, Overview},
+    tr,
+    update::{self, Next, Update},
 };
 use iced::{
-    Alignment, Element, Font, Length,
-    widget::{Column, button, column, container, row, space, text, text_input},
+    Alignment, Element, Font, Length, Task,
+    widget::{Column, button, column, container, row, scrollable, space, text, text_input},
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    desk::{Desk, Pointer},
+    desk::Desk,
+    settings,
     style::{self, BOLD},
-};
-
-const EMERGENCY_KEY: &str = if cfg!(windows) {
-    "Win+Umschalt+Esc"
-} else {
-    "Meta+Umschalt+Esc"
 };
 
 pub struct Window {
     status: Status,
+    page: Page,
+    pub config: Config,
+    pub autostart: bool,
+    pub updates: Updates,
+    /// The answers of the last self-test. Nothing while it runs.
+    checks: Option<Vec<Check>>,
+    /// Asks once more before it is removed.
+    removing: Option<Fingerprint>,
     /// An address typed by hand, in case the search finds nothing.
     address: String,
     bad_address: bool,
     commands: UnboundedSender<Command>,
+    /// For downloaded updates.
+    downloads: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Main,
+    Settings,
+    Check,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Updates {
+    Unknown,
+    Checking,
+    None,
+    Found(Update),
+    Loading(Update),
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Status(Status),
     Send(Command),
+    Page(Page),
+    /// Shows a value while it is still changing.
+    Draft(Settings),
+    /// Keeps what is shown.
+    Save,
+    Autostart(bool),
+    Removing(Option<Fingerprint>),
     Address(String),
     Connect,
+    LookForUpdate,
+    /// Whether nobody asked for it, and the answer.
+    Checked(bool, Result<Option<Update>, String>),
+    Install(Update),
+    Prepared(Result<Next, String>),
 }
 
 impl Window {
-    pub fn new(commands: UnboundedSender<Command>) -> Self {
+    pub fn new(commands: UnboundedSender<Command>, downloads: PathBuf) -> Self {
         Self {
-            status: Status::Searching,
+            status: Status::Preparing,
+            page: Page::Main,
+            config: Config::default(),
+            autostart: autostart::enabled(),
+            updates: Updates::Unknown,
+            checks: None,
+            removing: None,
             address: String::new(),
             bad_address: false,
             commands,
+            downloads,
         }
     }
 
-    pub fn update(&mut self, message: Message) {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Status(Status::Config(config)) => {
+                style::set(&config.settings.look, &config.settings.accent);
+                self.config = config;
+            }
+            Message::Status(Status::Checked(checks)) => self.checks = Some(checks),
             Message::Status(status) => self.status = status,
-            Message::Send(command) => self.send(command),
+            Message::Send(command) => {
+                self.removing = None;
+                self.send(command);
+            }
+            Message::Page(page) => {
+                self.page = page;
+                if page == Page::Check {
+                    self.checks = None;
+                    self.send(Command::Check);
+                }
+            }
+            Message::Draft(settings) => self.config.settings = settings,
+            Message::Save => self.send(Command::Settings(self.config.settings.clone())),
+            Message::Autostart(on) => {
+                if let Err(error) = autostart::set(on) {
+                    eprintln!("{error:#}");
+                }
+                self.autostart = autostart::enabled();
+            }
+            Message::Removing(who) => self.removing = who,
             Message::Address(address) => {
                 self.address = address;
                 self.bad_address = false;
@@ -64,7 +139,51 @@ impl Window {
                 }),
                 None => self.bad_address = true,
             },
+            Message::LookForUpdate => return self.look_for_update(false),
+            Message::Checked(quietly, answer) => {
+                self.updates = match answer {
+                    Ok(Some(update)) => Updates::Found(update),
+                    Ok(None) => Updates::None,
+                    Err(_) if quietly => Updates::Unknown,
+                    Err(error) => Updates::Failed(error),
+                }
+            }
+            Message::Install(update) => {
+                self.updates = Updates::Loading(update.clone());
+                let folder = self.downloads.clone();
+                let work = async move { update::prepare(&update, &folder) };
+                return Task::perform(work, |next| {
+                    Message::Prepared(next.map_err(|error| format!("{error:#}")))
+                });
+            }
+            Message::Prepared(Err(error)) => self.updates = Updates::Failed(error),
+            // Ends the program, so the window never sees it.
+            Message::Prepared(Ok(_)) => {}
         }
+        Task::none()
+    }
+
+    /// A window that opens again starts from the beginning.
+    pub fn go_home(&mut self) {
+        self.page = Page::Main;
+        self.removing = None;
+    }
+
+    /// Failures of a check nobody asked for are not worth a word.
+    pub fn look_for_update(&mut self, quietly: bool) -> Task<Message> {
+        let busy = matches!(
+            self.updates,
+            Updates::Checking | Updates::Loading(_) | Updates::Found(_)
+        );
+        if busy {
+            return Task::none();
+        }
+        self.updates = Updates::Checking;
+        let test_versions = self.config.settings.test_versions;
+        let work = async move { update::check(crate::VERSION, test_versions) };
+        Task::perform(work, move |answer| {
+            Message::Checked(quietly, answer.map_err(|error| format!("{error:#}")))
+        })
     }
 
     fn send(&self, command: Command) {
@@ -73,18 +192,27 @@ impl Window {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let (label, target) = match self.page {
+            Page::Main => (tr!("Einstellungen", "Settings"), Page::Settings),
+            Page::Settings => (tr!("Fertig", "Done"), Page::Main),
+            Page::Check => (tr!("Zurück", "Back"), Page::Settings),
+        };
         let header = row![
             text("BORDERUST").size(14).font(BOLD),
-            space::horizontal(),
             text(format!("v{}", crate::VERSION))
                 .size(12)
-                .color(style::MUTED),
+                .color(style::colors().muted),
+            space::horizontal(),
+            small_button(label, Message::Page(target)),
         ]
+        .spacing(10)
         .align_y(Alignment::Center);
-        column![header, self.content()]
-            .spacing(18)
-            .padding(20)
-            .into()
+        let content = match self.page {
+            Page::Main => self.content(),
+            Page::Settings => settings::view(self),
+            Page::Check => self.check_page(),
+        };
+        column![header, content].spacing(18).padding(20).into()
     }
 
     fn content(&self) -> Element<'_, Message> {
@@ -93,88 +221,227 @@ impl Window {
             Status::CompareCode { peer, code } => compare_code(peer, code),
             Status::ChooseEdge { peer } => choose_edge(peer),
             Status::AwaitPeer { peer } => page(
-                "Fast fertig",
-                format!("Bestätige den Code jetzt auch auf {peer}."),
+                tr!("Fast fertig", "Almost done"),
+                tr!(
+                    "Beantworte jetzt noch die Fragen auf {peer}.",
+                    "Now answer the questions on {peer}, too."
+                ),
                 vec![],
             ),
-            Status::Preparing { peer, edge } => {
-                let hint = if cfg!(windows) {
-                    "Einen Moment …"
+            Status::Preparing => page(
+                tr!("Einen Moment …", "One moment …"),
+                if cfg!(windows) {
+                    tr!(
+                        "Maus und Tastatur werden vorbereitet.",
+                        "Preparing mouse and keyboard."
+                    )
                 } else {
-                    "Bestätige die Abfragen von KDE, falls welche erscheinen."
-                };
-                sharing(peer, *edge, None, "Maus wird vorbereitet", hint.into())
-            }
-            Status::Sharing { peer, edge, state } => {
-                let (title, hint) = match state {
-                    Sharing::Waiting => (
-                        format!("Warte auf {peer}"),
-                        "Starte Borderust auf dem anderen Rechner.".into(),
-                    ),
-                    Sharing::Home => (
-                        format!("Verbunden mit {peer}"),
-                        format!("Schieb die Maus {}, um zu wechseln.", way(*edge)),
-                    ),
-                    Sharing::Away => (
-                        format!("Du steuerst {peer}"),
-                        format!("{EMERGENCY_KEY} holt die Maus sofort zurück."),
-                    ),
-                };
-                sharing(peer, *edge, Some(*state), title, hint)
-            }
+                    tr!(
+                        "Bestätige die Abfragen von KDE, falls welche erscheinen.",
+                        "Confirm the questions of KDE, if there are any."
+                    )
+                },
+                vec![],
+            ),
+            Status::Sharing(overview) => self.sharing(overview),
             Status::Paused => page(
-                "Pausiert",
-                "Die Maus bleibt auf diesem Rechner.",
-                vec![
-                    main_button("Fortsetzen", Command::Start),
-                    side_button("Neu koppeln", PAIR),
-                ],
+                tr!("Pausiert", "Paused"),
+                tr!(
+                    "Maus und Tastatur bleiben auf diesem Rechner.",
+                    "Mouse and keyboard stay on this computer."
+                ),
+                vec![main_button(tr!("Fortsetzen", "Resume"), Command::Start)],
             ),
             Status::Failed(error) => page(
-                "Das hat nicht geklappt",
-                error.as_str(),
+                tr!("Das hat nicht geklappt", "That did not work"),
+                error.clone(),
                 vec![
-                    main_button("Erneut versuchen", Command::Start),
-                    side_button("Neu koppeln", PAIR),
+                    main_button(tr!("Erneut versuchen", "Try again"), Command::Start),
+                    side_button(tr!("Neu koppeln", "Pair again"), PAIR),
                 ],
             ),
+            // Kept elsewhere.
+            Status::Config(_) | Status::Checked(_) => space().into(),
         }
     }
 
     fn searching(&self) -> Element<'_, Message> {
-        let input = text_input("z. B. 192.168.1.20", &self.address)
+        let c = style::colors();
+        let example = tr!("z. B. 192.168.1.20", "e.g. 192.168.1.20");
+        let input = text_input(&example, &self.address)
             .on_input(Message::Address)
             .on_submit(Message::Connect)
             .style(style::input)
             .padding(9)
             .size(14);
-        let connect = button(text("Verbinden").size(14).font(BOLD))
+        let connect = button(text(tr!("Verbinden", "Connect")).size(14).font(BOLD))
             .style(style::secondary)
             .padding([9, 14])
             .on_press_maybe((!self.address.trim().is_empty()).then_some(Message::Connect));
         let hint = if self.bad_address {
-            text("Das ist keine gültige Adresse.").color(style::DANGER)
+            text(tr!(
+                "Das ist keine gültige Adresse.",
+                "This is not a valid address."
+            ))
+            .color(c.danger)
         } else {
-            text("Nur nötig, wenn der andere Rechner nicht gefunden wird.").color(style::MUTED)
+            text(tr!(
+                "Nur nötig, wenn der andere Rechner nicht gefunden wird.",
+                "Only needed if the other computer is not found."
+            ))
+            .color(c.muted)
+        };
+        // Nothing to go back to before the first pairing.
+        let choices = if self.config.peers.is_empty() {
+            vec![]
+        } else {
+            vec![side_button(tr!("Abbrechen", "Cancel"), Command::Start)]
         };
         column![
             page(
-                "Suche läuft …",
-                "Starte Borderust jetzt auch auf dem anderen Rechner. War er schon gekoppelt, \
-                 wähle dort „Neu koppeln“.",
-                vec![],
+                tr!("Suche läuft …", "Searching …"),
+                tr!(
+                    "Starte Borderust jetzt auch auf dem anderen Rechner. War er schon \
+                     gekoppelt, wähle dort „Rechner hinzufügen“.",
+                    "Now start Borderust on the other computer, too. If it was paired before, \
+                     choose “Add computer” there."
+                ),
+                choices,
             ),
             space::vertical(),
             card(column![
-                text("ADRESSE DES ANDEREN RECHNERS")
-                    .size(12)
-                    .font(BOLD)
-                    .color(style::MUTED),
+                section(tr!(
+                    "ADRESSE DES ANDEREN RECHNERS",
+                    "ADDRESS OF THE OTHER COMPUTER"
+                )),
                 row![input, connect].spacing(8),
                 hint.size(12),
             ]),
         ]
         .into()
+    }
+
+    fn sharing<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
+        let (title, hint) = headline(overview);
+        let mut rows = column![].spacing(8);
+        if let Updates::Found(update) = &self.updates {
+            rows = rows.push(settings::offer(update));
+        }
+        for computer in &overview.computers {
+            rows = rows.push(self.computer(computer));
+        }
+        column![
+            page(title, hint, vec![]),
+            Desk { overview }.view(),
+            text(tr!(
+                "Zieh einen Rechner auf die Seite, auf der er steht.",
+                "Drag a computer to the side on which it stands."
+            ))
+            .size(12)
+            .color(style::colors().muted)
+            .width(Length::Fill)
+            .center(),
+            rows,
+            buttons(vec![
+                side_button(tr!("Pausieren", "Pause"), Command::Pause),
+                side_button(tr!("Rechner hinzufügen", "Add computer"), PAIR),
+            ]),
+        ]
+        .spacing(14)
+        .into()
+    }
+
+    /// Its state and what can be done with it.
+    fn computer<'a>(&self, computer: &'a Computer) -> Element<'a, Message> {
+        let c = style::colors();
+        let who = computer.fingerprint;
+        let (color, state) = match (computer.state, computer.latency) {
+            (LinkState::Linked, Some(latency)) => {
+                let ms = latency.as_secs_f32() * 1000.0;
+                (
+                    c.signal,
+                    tr!("Verbunden, {ms:.1} ms", "Connected, {ms:.1} ms"),
+                )
+            }
+            (LinkState::Linked, None) => (c.signal, tr!("Verbunden", "Connected")),
+            (LinkState::Waiting, _) => (c.muted, tr!("Nicht verbunden", "Not connected")),
+            (LinkState::Outdated, _) => (c.danger, tr!("Andere Version", "Another version")),
+        };
+        let mut line = row![
+            text("●").size(12).color(color),
+            text(&computer.name).size(14).font(BOLD),
+            text(state).size(12).color(c.muted),
+            space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if self.removing == Some(who) {
+            line = line
+                .push(small_button(
+                    tr!("Behalten", "Keep"),
+                    Message::Removing(None),
+                ))
+                .push(
+                    small_button(
+                        tr!("Wirklich entfernen", "Really remove"),
+                        Message::Send(Command::Remove(who)),
+                    )
+                    .style(style::danger),
+                );
+        } else {
+            if computer.can_wake && computer.state == LinkState::Waiting {
+                let command = Message::Send(Command::Wake(who));
+                line = line.push(small_button(tr!("Aufwecken", "Wake up"), command));
+            }
+            let remove = Message::Removing(Some(who));
+            line = line.push(small_button(tr!("Entfernen", "Remove"), remove));
+        }
+        container(line)
+            .padding([8, 12])
+            .style(style::framed(c.card, c.border))
+            .into()
+    }
+
+    fn check_page(&self) -> Element<'_, Message> {
+        let c = style::colors();
+        let head = page(
+            tr!("Selbsttest", "Self-test"),
+            tr!(
+                "Prüft, woran es liegen kann, wenn etwas nicht geht.",
+                "Looks for the reason when something does not work."
+            ),
+            vec![],
+        );
+        let Some(checks) = &self.checks else {
+            let busy = text(tr!("Prüfung läuft …", "Checking …")).size(14);
+            return column![head, busy].spacing(18).into();
+        };
+        let line = |check: &Check| {
+            let color = match check.outcome {
+                Outcome::Good => c.signal,
+                Outcome::Limited => c.accent,
+                Outcome::Bad => c.danger,
+            };
+            let words = column![
+                text(check.title.clone()).size(14).font(BOLD),
+                text(check.detail.clone()).size(12).color(c.muted),
+            ];
+            row![text("●").size(12).color(color), words.spacing(3)]
+                .spacing(10)
+                .into()
+        };
+        let list = Column::with_children(checks.iter().map(line)).spacing(14);
+        let again = button(
+            text(tr!("Noch einmal prüfen", "Check again"))
+                .size(14)
+                .font(BOLD),
+        )
+        .style(style::secondary)
+        .padding([9, 14])
+        .on_press(Message::Page(Page::Check));
+        column![head, scrollable(card(list)).height(Length::Shrink), again]
+            .spacing(18)
+            .into()
     }
 }
 
@@ -188,16 +455,103 @@ fn parse_address(text: &str) -> Option<SocketAddrV4> {
         .ok()
 }
 
-fn way(edge: Edge) -> &'static str {
-    match edge {
-        Edge::Left => "über den linken Rand",
-        Edge::Right => "über den rechten Rand",
-        Edge::Top => "über den oberen Rand",
-        Edge::Bottom => "über den unteren Rand",
+/// What is going on, and what to do next.
+fn headline(overview: &Overview) -> (String, String) {
+    let emergency_key = if cfg!(windows) {
+        tr!("Win+Umschalt+Esc", "Win+Shift+Esc")
+    } else {
+        tr!("Meta+Umschalt+Esc", "Meta+Shift+Esc")
+    };
+    let name = |edge| {
+        let computer = overview.computers.iter().find(|c| c.edge == edge);
+        computer.map_or("?", |c| c.name.as_str())
+    };
+    match overview.place {
+        Place::Away(edge) => {
+            let name = name(edge);
+            return (
+                tr!("Du steuerst {name}", "You control {name}"),
+                tr!(
+                    "{emergency_key} holt die Maus sofort zurück.",
+                    "{emergency_key} brings the mouse back at once."
+                ),
+            );
+        }
+        Place::Visited(edge) => {
+            let name = name(edge);
+            return (
+                tr!(
+                    "{name} steuert diesen Rechner",
+                    "{name} controls this computer"
+                ),
+                tr!(
+                    "Die Maus geht über denselben Rand zurück.",
+                    "The mouse goes back over the same edge."
+                ),
+            );
+        }
+        Place::Home => {}
     }
+    let in_state = |state| overview.computers.iter().filter(move |c| c.state == state);
+    let linked: Vec<_> = in_state(LinkState::Linked).collect();
+    if let [computer] = linked[..] {
+        let name = &computer.name;
+        let way = match computer.edge {
+            Edge::Left => tr!("über den linken Rand", "over the left edge"),
+            Edge::Right => tr!("über den rechten Rand", "over the right edge"),
+            Edge::Top => tr!("über den oberen Rand", "over the top edge"),
+            Edge::Bottom => tr!("über den unteren Rand", "over the bottom edge"),
+        };
+        return (
+            tr!("Verbunden mit {name}", "Connected to {name}"),
+            tr!(
+                "Schieb die Maus {way}, um zu wechseln.",
+                "Move the mouse {way} to switch."
+            ),
+        );
+    }
+    if !linked.is_empty() {
+        let count = linked.len();
+        return (
+            tr!(
+                "Verbunden mit {count} Rechnern",
+                "Connected to {count} computers"
+            ),
+            tr!(
+                "Schieb die Maus über einen Rand, um zu wechseln.",
+                "Move the mouse over an edge to switch."
+            ),
+        );
+    }
+    if let Some(computer) = in_state(LinkState::Outdated).next() {
+        let name = &computer.name;
+        return (
+            tr!(
+                "{name} hat eine andere Version",
+                "{name} runs another version"
+            ),
+            tr!(
+                "Beide Rechner brauchen dieselbe Version von Borderust.",
+                "Both computers need the same version of Borderust."
+            ),
+        );
+    }
+    let title = match &overview.computers[..] {
+        [computer] => {
+            let name = &computer.name;
+            tr!("Warte auf {name}", "Waiting for {name}")
+        }
+        _ => tr!("Warte auf andere Rechner", "Waiting for other computers"),
+    };
+    let hint = tr!(
+        "Starte Borderust auf dem anderen Rechner.",
+        "Start Borderust on the other computer."
+    );
+    (title, hint)
 }
 
 fn compare_code<'a>(peer: &str, code: &'a str) -> Element<'a, Message> {
+    let c = style::colors();
     let digits = container(
         text(code)
             .size(52)
@@ -205,21 +559,24 @@ fn compare_code<'a>(peer: &str, code: &'a str) -> Element<'a, Message> {
                 weight: BOLD.weight,
                 ..Font::MONOSPACE
             })
-            .color(style::ACCENT),
+            .color(c.accent),
     )
     .center_x(Length::Fill)
     .padding(22)
-    .style(style::framed(style::WELL, style::BORDER));
+    .style(style::framed(c.well, c.border));
     column![
         page(
-            format!("{peer} gefunden"),
-            "Zeigen beide Rechner denselben Code?",
+            tr!("{peer} gefunden", "Found {peer}"),
+            tr!(
+                "Zeigen beide Rechner denselben Code?",
+                "Do both computers show the same code?"
+            ),
             vec![],
         ),
         digits,
         buttons(vec![
-            main_button("Ja, gleich", Command::SameCode(true)),
-            side_button("Nein", Command::SameCode(false)),
+            main_button(tr!("Ja, gleich", "Yes, the same"), Command::SameCode(true)),
+            side_button(tr!("Nein", "No"), Command::SameCode(false)),
         ]),
     ]
     .spacing(18)
@@ -227,31 +584,40 @@ fn compare_code<'a>(peer: &str, code: &'a str) -> Element<'a, Message> {
 }
 
 fn choose_edge<'a>(peer: &str) -> Element<'a, Message> {
-    let side = |label, edge| {
+    let c = style::colors();
+    let side = |label: String, edge| {
         button(text(label).size(15).font(BOLD).center().width(Length::Fill))
             .width(110)
             .padding([20, 8])
             .style(style::secondary)
             .on_press(Message::Send(Command::Edge(edge)))
     };
-    let own = container(text("Dieser Rechner").size(14).font(BOLD))
+    let own = tr!("Dieser Rechner", "This computer");
+    let own = container(text(own).size(14).font(BOLD))
         .center(Length::Fixed(140.0))
         .height(90)
-        .style(style::framed(style::WELL, style::SIGNAL));
+        .style(style::framed(c.well, c.signal));
     let choice = column![
-        side("Oben", Edge::Top),
-        row![side("Links", Edge::Left), own, side("Rechts", Edge::Right)]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        side("Unten", Edge::Bottom),
+        side(tr!("Oben", "Above"), Edge::Top),
+        row![
+            side(tr!("Links", "Left"), Edge::Left),
+            own,
+            side(tr!("Rechts", "Right"), Edge::Right)
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+        side(tr!("Unten", "Below"), Edge::Bottom),
     ]
     .spacing(12)
     .width(Length::Fill)
     .align_x(Alignment::Center);
     column![
         page(
-            format!("Wo steht {peer}?"),
-            "Von diesem Bildschirm aus gesehen.",
+            tr!("Wo steht {peer}?", "Where is {peer}?"),
+            tr!(
+                "Von diesem Bildschirm aus gesehen.",
+                "As seen from this screen."
+            ),
             vec![],
         ),
         choice,
@@ -260,44 +626,15 @@ fn choose_edge<'a>(peer: &str) -> Element<'a, Message> {
     .into()
 }
 
-fn sharing<'a>(
-    peer: &str,
-    edge: Edge,
-    state: Option<Sharing>,
-    title: impl text::IntoFragment<'a>,
-    hint: String,
-) -> Element<'a, Message> {
-    let desk = Desk {
-        peer: peer.to_owned(),
-        edge,
-        connected: matches!(state, Some(Sharing::Home | Sharing::Away)),
-        pointer: if state == Some(Sharing::Away) {
-            Pointer::There
-        } else {
-            Pointer::Here
-        },
-    };
-    column![
-        page(title, hint, vec![]),
-        container(desk.view()).center_y(Length::Fill),
-        buttons(vec![
-            side_button("Pausieren", Command::Pause),
-            side_button("Neu koppeln", PAIR),
-        ]),
-    ]
-    .spacing(18)
-    .into()
-}
-
 /// Title, explanation and buttons.
 fn page<'a>(
-    title: impl text::IntoFragment<'a>,
-    explanation: impl text::IntoFragment<'a>,
+    title: String,
+    explanation: String,
     choices: Vec<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let head = column![
         text(title).size(24).font(BOLD),
-        text(explanation).size(14).color(style::MUTED),
+        text(explanation).size(14).color(style::colors().muted),
     ]
     .spacing(8);
     if choices.is_empty() {
@@ -311,32 +648,49 @@ fn buttons(choices: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     row(choices).spacing(10).into()
 }
 
-fn main_button<'a>(label: &'a str, command: Command) -> Element<'a, Message> {
+fn main_button<'a>(label: String, command: Command) -> Element<'a, Message> {
     choice(label, command).style(style::primary).into()
 }
 
-fn side_button<'a>(label: &'a str, command: Command) -> Element<'a, Message> {
+fn side_button<'a>(label: String, command: Command) -> Element<'a, Message> {
     choice(label, command).style(style::secondary).into()
 }
 
-fn choice<'a>(label: &'a str, command: Command) -> button::Button<'a, Message> {
+fn choice<'a>(label: String, command: Command) -> button::Button<'a, Message> {
     button(text(label).size(14).font(BOLD).center().width(Length::Fill))
         .width(Length::Fill)
         .padding(11)
         .on_press(Message::Send(command))
 }
 
-fn card(body: Column<'_, Message>) -> Element<'_, Message> {
-    container(body.spacing(10).width(Length::Fill))
+pub fn small_button<'a>(label: String, message: Message) -> button::Button<'a, Message> {
+    button(text(label).size(12).font(BOLD))
+        .style(style::secondary)
+        .padding([5, 10])
+        .on_press(message)
+}
+
+pub fn card(body: Column<'_, Message>) -> Element<'_, Message> {
+    let c = style::colors();
+    container(body.spacing(12).width(Length::Fill))
         .padding(14)
-        .style(style::framed(style::CARD, style::BORDER))
+        .style(style::framed(c.card, c.border))
+        .into()
+}
+
+pub fn section<'a>(title: String) -> Element<'a, Message> {
+    text(title)
+        .size(12)
+        .font(BOLD)
+        .color(style::colors().muted)
         .into()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
 
+    use borderust_core::{config::Peer, identity::Identity, lang, screen::Rect};
     use iced_test::{Simulator, simulator};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -344,28 +698,64 @@ mod tests {
 
     const PEER: &str = "wohnzimmer";
 
-    fn window(status: Status) -> (Window, UnboundedReceiver<Command>) {
+    fn window() -> (Window, UnboundedReceiver<Command>) {
+        lang::set(borderust_core::config::Language::German);
         let (commands, commands_out) = unbounded_channel();
-        let mut window = Window::new(commands);
-        window.update(Message::Status(status));
-        (window, commands_out)
+        (Window::new(commands, PathBuf::new()), commands_out)
     }
 
-    fn click(status: Status, label: &str) -> Option<Command> {
-        let (mut window, mut commands) = window(status);
-        let mut ui = simulator(window.view());
+    fn show(window: &mut Window, status: Status) {
+        let _ = window.update(Message::Status(status));
+    }
+
+    fn click(window: &mut Window, label: &str) {
+        let size = iced::Size::new(crate::WINDOW_SIZE.width, 2000.0);
+        let mut ui = Simulator::with_size(iced::Settings::default(), size, window.view());
         ui.click(label).unwrap();
         for message in ui.into_messages().collect::<Vec<_>>() {
-            window.update(message);
+            let _ = window.update(message);
         }
-        commands.try_recv().ok()
     }
 
-    fn at(edge: Edge, state: Sharing) -> Status {
-        Status::Sharing {
-            peer: PEER.into(),
+    fn monitor(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn fingerprint() -> Fingerprint {
+        Identity::generate().unwrap().fingerprint()
+    }
+
+    fn computer(name: &str, edge: Edge) -> Computer {
+        Computer {
+            fingerprint: fingerprint(),
+            name: name.into(),
             edge,
-            state,
+            state: LinkState::Linked,
+            monitors: vec![monitor(0, 0, 1920, 1080)],
+            latency: Some(Duration::from_micros(1400)),
+            can_wake: true,
+        }
+    }
+
+    fn sharing(place: Place, computers: Vec<Computer>) -> Status {
+        Status::Sharing(Overview {
+            monitors: vec![monitor(0, 0, 2560, 1440), monitor(2560, 200, 1920, 1080)],
+            place,
+            computers,
+        })
+    }
+
+    fn away() -> Computer {
+        Computer {
+            state: LinkState::Waiting,
+            monitors: vec![],
+            latency: None,
+            ..computer("laptop", Edge::Top)
         }
     }
 
@@ -377,7 +767,9 @@ mod tests {
             code: "002 754".into(),
         };
         let edge = || Status::ChooseEdge { peer: peer() };
-        let home = || at(Edge::Right, Sharing::Home);
+        let sleeping = away();
+        let who = sleeping.fingerprint;
+        let home = || sharing(Place::Home, vec![sleeping.clone()]);
         let failed = || Status::Failed("Kaputt".into());
         for (status, label, command) in [
             (code(), "Ja, gleich", Command::SameCode(true)),
@@ -387,65 +779,173 @@ mod tests {
             (edge(), "Rechts", Command::Edge(Edge::Right)),
             (edge(), "Unten", Command::Edge(Edge::Bottom)),
             (home(), "Pausieren", Command::Pause),
-            (home(), "Neu koppeln", PAIR),
+            (home(), "Rechner hinzufügen", PAIR),
+            (home(), "Aufwecken", Command::Wake(who)),
             (Status::Paused, "Fortsetzen", Command::Start),
             (failed(), "Erneut versuchen", Command::Start),
         ] {
-            assert_eq!(click(status, label), Some(command), "{label}");
+            let (mut window, mut commands) = window();
+            show(&mut window, status);
+            click(&mut window, label);
+            assert_eq!(commands.try_recv(), Ok(command), "{label}");
         }
     }
 
     #[test]
+    fn removing_asks_once_more() {
+        let (mut window, mut commands) = window();
+        let computer = computer(PEER, Edge::Left);
+        let who = computer.fingerprint;
+        show(&mut window, sharing(Place::Home, vec![computer]));
+        click(&mut window, "Entfernen");
+        click(&mut window, "Behalten");
+        click(&mut window, "Entfernen");
+        assert!(commands.try_recv().is_err());
+        click(&mut window, "Wirklich entfernen");
+        assert_eq!(commands.try_recv(), Ok(Command::Remove(who)));
+    }
+
+    #[test]
+    fn a_started_pairing_can_be_cancelled() {
+        let (mut window, mut commands) = window();
+        show(&mut window, Status::Searching);
+        assert!(simulator(window.view()).click("Abbrechen").is_err());
+        let peer = Peer {
+            name: PEER.into(),
+            fingerprint: fingerprint(),
+            edge: Edge::Left,
+            address: "192.168.1.20:24850".parse().unwrap(),
+            mac: None,
+        };
+        let peers = vec![peer];
+        let settings = Settings::default();
+        show(&mut window, Status::Config(Config { settings, peers }));
+        click(&mut window, "Abbrechen");
+        assert_eq!(commands.try_recv(), Ok(Command::Start));
+    }
+
+    #[test]
+    fn the_self_test_starts_with_its_page() {
+        let (mut window, mut commands) = window();
+        click(&mut window, "Einstellungen");
+        click(&mut window, "Prüfen");
+        assert_eq!(commands.try_recv(), Ok(Command::Check));
+        simulator(window.view()).find("Prüfung läuft …").unwrap();
+        show(
+            &mut window,
+            Status::Checked(vec![Check {
+                outcome: Outcome::Bad,
+                title: "Netzwerk".into(),
+                detail: "Kein Kabel".into(),
+            }]),
+        );
+        simulator(window.view()).find("Kein Kabel").unwrap();
+    }
+
+    #[test]
     fn a_typed_address_is_used() {
-        let (mut window, mut commands) = window(Status::Searching);
-        window.update(Message::Address("192.168.1".into()));
-        window.update(Message::Connect);
+        let (mut window, mut commands) = window();
+        let _ = window.update(Message::Address("192.168.1".into()));
+        let _ = window.update(Message::Connect);
         assert!(window.bad_address && commands.try_recv().is_err());
 
         for (typed, expected) in [
             (" 192.168.1.20 ", "192.168.1.20:24850"),
             ("192.168.1.20:5000", "192.168.1.20:5000"),
         ] {
-            window.update(Message::Address(typed.into()));
-            window.update(Message::Connect);
+            let _ = window.update(Message::Address(typed.into()));
+            let _ = window.update(Message::Connect);
             let address = Some(expected.parse().unwrap());
-            assert_eq!(commands.try_recv().unwrap(), Command::Pair { address });
+            assert_eq!(commands.try_recv(), Ok(Command::Pair { address }));
         }
     }
 
-    /// Draws the pictures for the README into the folder `BORDERUST_PICTURES`.
+    /// Draws the pictures for the README into the folder `BORDERUST_PICTURES`,
+    /// in the language `BORDERUST_LANGUAGE`.
     #[test]
     #[ignore = "writes files"]
     fn pictures() {
         let folder = std::env::var("BORDERUST_PICTURES").unwrap();
+        let german = std::env::var("BORDERUST_LANGUAGE").is_ok_and(|l| l == "de");
         let peer = || PEER.to_owned();
-        for (name, status) in [
-            ("search", Status::Searching),
+        let one = || vec![computer(PEER, Edge::Right)];
+        let three = || {
+            vec![
+                computer(PEER, Edge::Right),
+                away(),
+                computer("werkstatt", Edge::Left),
+            ]
+        };
+        let check = |outcome, title: &str, detail: &str| Check {
+            outcome,
+            title: title.into(),
+            detail: detail.into(),
+        };
+        let checks = vec![
+            check(Outcome::Good, PEER, "Verbunden, 1 ms."),
+            check(Outcome::Bad, "laptop", "Nicht gefunden."),
+        ];
+        for (name, look, accent, page, status) in [
+            ("search", "", "", Page::Main, Status::Searching),
             (
                 "code",
+                "",
+                "",
+                Page::Main,
                 Status::CompareCode {
                     peer: peer(),
                     code: "002 754".into(),
                 },
             ),
-            ("side", Status::ChooseEdge { peer: peer() }),
-            ("home", at(Edge::Right, Sharing::Home)),
-            ("away", at(Edge::Right, Sharing::Away)),
-            ("above", at(Edge::Top, Sharing::Waiting)),
             (
-                "failed",
-                Status::Failed("Port 24850 ist belegt. Läuft Borderust schon?".into()),
+                "side",
+                "",
+                "",
+                Page::Main,
+                Status::ChooseEdge { peer: peer() },
             ),
+            ("home", "", "", Page::Main, sharing(Place::Home, one())),
+            (
+                "away",
+                "light",
+                "",
+                Page::Main,
+                sharing(Place::Away(Edge::Right), three()),
+            ),
+            ("settings", "", "", Page::Settings, Status::Paused),
+            (
+                "settings-paper",
+                "paper",
+                "",
+                Page::Settings,
+                Status::Paused,
+            ),
+            (
+                "midnight",
+                "midnight",
+                "blue",
+                Page::Main,
+                sharing(Place::Visited(Edge::Right), three()),
+            ),
+            ("check", "github", "", Page::Check, Status::Checked(checks)),
         ] {
-            let (window, _commands) = window(status);
-            let mut ui =
-                Simulator::with_size(iced::Settings::default(), crate::WINDOW_SIZE, window.view());
+            let (mut window, _commands) = window();
+            lang::set(if german {
+                borderust_core::config::Language::German
+            } else {
+                borderust_core::config::Language::English
+            });
+            let mut config = Config::default();
+            config.settings.look = look.into();
+            config.settings.accent = accent.into();
+            show(&mut window, Status::Config(config));
+            show(&mut window, status);
+            window.page = page;
+            let view = window.view();
+            let mut ui = Simulator::with_size(iced::Settings::default(), crate::WINDOW_SIZE, view);
             let picture = ui.snapshot(&style::theme()).unwrap();
-            assert!(
-                picture
-                    .matches_image(Path::new(&folder).join(name))
-                    .unwrap()
-            );
+            let path = Path::new(&folder).join(name);
+            assert!(picture.matches_image(path).unwrap());
         }
     }
 }

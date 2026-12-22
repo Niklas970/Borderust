@@ -2,17 +2,18 @@
 
 First version.
 
-- **One mouse for Windows and Linux.** Push it over the edge of the screen and it controls the other computer. Clicks and scrolling go along.
+- **One mouse and one keyboard for Windows and Linux.** Push the mouse over the edge of the screen and it controls the other computer. Up to four of them, one on each side.
+- **Shared clipboard** for texts, pictures and files.
 - **Pairing by code.** Both computers find each other, show the same six digits and remember each other.
 - **Encrypted** with keys that never leave your computers.
-
-The keyboard is not shared yet.
+- **Settings** for speed, delay at the edge, keyboard shortcut, look and language.
+- **Tray, start when signing in and updates** from inside the program.
 
 ## Installation
 
 **Windows:** download and run `Borderust_*_x64-setup.exe` (no admin rights needed). SmartScreen warns because the setup is not signed: "More info" → "Run anyway".
 
-**Linux:** download `borderust-linux-x86_64`, allow it to run once (`chmod +x borderust-linux-x86_64`, or in the file properties) and start it. It needs KDE Plasma 6.1 or later on Wayland.
+**Linux:** download `Borderust_*_linux-x86_64`, allow it to run once (in the file properties or with `chmod +x`) and start it. It needs KDE Plasma 6.1 or later on Wayland.
 
 Both computers need the same version. A guide is in the [README](https://github.com/Niklas970/Borderust#readme). Please report bugs as an [issue](https://github.com/Niklas970/Borderust/issues).
 
@@ -25,17 +26,18 @@ Both computers need the same version. A guide is in the [README](https://github.
 
 Erste Version.
 
-- **Eine Maus für Windows und Linux.** Schieb sie über den Bildschirmrand, und sie steuert den anderen Rechner. Klicks und Scrollen gehen mit.
+- **Eine Maus und eine Tastatur für Windows und Linux.** Schieb die Maus über den Bildschirmrand, und sie steuert den anderen Rechner. Bis zu vier, einer an jeder Seite.
+- **Gemeinsame Zwischenablage** für Texte, Bilder und Dateien.
 - **Kopplung per Code.** Beide Rechner finden sich, zeigen dieselben sechs Ziffern und merken sich.
 - **Verschlüsselt** mit Schlüsseln, die deine Rechner nie verlassen.
-
-Die Tastatur wird noch nicht übertragen.
+- **Einstellungen** für Tempo, Wartezeit am Rand, Tastenkürzel, Design und Sprache.
+- **Tray, Start beim Anmelden und Updates** direkt im Programm.
 
 ## Installation (DE)
 
 **Windows:** `Borderust_*_x64-setup.exe` herunterladen und starten (keine Admin-Rechte nötig). SmartScreen warnt, weil das Setup nicht signiert ist: „Weitere Informationen“ → „Trotzdem ausführen“.
 
-**Linux:** `borderust-linux-x86_64` herunterladen, einmal ausführbar machen (`chmod +x borderust-linux-x86_64` oder in den Dateieigenschaften) und starten. Nötig ist KDE Plasma ab 6.1 unter Wayland.
+**Linux:** `Borderust_*_linux-x86_64` herunterladen, einmal ausführbar machen (in den Dateieigenschaften oder mit `chmod +x`) und starten. Nötig ist KDE Plasma ab 6.1 unter Wayland.
 
 Beide Rechner brauchen dieselbe Version. Eine Anleitung steht in der [README](https://github.com/Niklas970/Borderust/blob/main/README.de.md). Fehler bitte als [Issue](https://github.com/Niklas970/Borderust/issues) melden.
 

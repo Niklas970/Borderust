@@ -1,7 +1,8 @@
 //! Linux: desktop portals grant access, libei carries the events.
 //!
-//! Two portals are involved. InputCapture reads the mouse once the pointer hits
-//! a barrier, RemoteDesktop moves the pointer. Both ask the user once.
+//! InputCapture reads mouse and keyboard once the pointer hits a barrier,
+//! RemoteDesktop imitates them. Both ask the user once. GlobalShortcuts offers
+//! the switch key.
 
 use std::{
     fs,
@@ -10,38 +11,48 @@ use std::{
     pin::pin,
     sync::Arc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{
     PersistMode, Session,
+    global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut},
     input_capture::{
-        Barrier, BarrierID, Capabilities, CreateSessionOptions, InputCapture, ReleaseOptions,
-        StartOptions,
+        ActivatedBarrier, Barrier, BarrierID, Capabilities, CreateSessionOptions, InputCapture,
+        ReleaseOptions, StartOptions,
     },
     remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions},
 };
 use futures_util::StreamExt;
 use reis::{
-    ei::{self, button::ButtonState, handshake::ContextType},
+    ei::{self, button::ButtonState, handshake::ContextType, keyboard::KeyState},
     event::{Connection, Device, DeviceCapability, EiEvent},
     tokio::EiConvertEventStream,
 };
-use tokio::sync::{
-    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    oneshot,
+use tokio::{
+    sync::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        oneshot,
+    },
+    time::{Instant, sleep_until},
 };
 
-use super::{CaptureEvent, DeviceCommand, Mouse};
+use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
 use crate::{
-    protocol::{Button, Edge},
+    config::SwitchKey,
+    desktop_entry,
+    keys::Held,
+    protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
+    tr,
 };
 
 const NAME: &str = "borderust";
-const CAPTURE_TOKEN: &str = "portal-capture.token";
-const CONTROL_TOKEN: &str = "portal-control.token";
+const CAPTURE_TOKEN: &str = "portal-capture-2.token";
+const CONTROL_TOKEN: &str = "portal-control-2.token";
+/// Pulling back this many pixels ends the pushing against the edge.
+const PULL_BACK: f32 = 3.0;
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Linux button codes, see linux/input-event-codes.h.
@@ -56,7 +67,7 @@ const BUTTONS: [(u32, Button); 5] = [
 /// libei reports smooth scrolling in pixels, 15 of which equal one notch.
 const SCROLL_UNITS_PER_PIXEL: f32 = 120.0 / 15.0;
 
-pub async fn open(edge: Edge, dir: &Path) -> Result<Mouse> {
+pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
     let (ready_in, ready) = oneshot::channel();
     let dir = dir.to_owned();
     // The libei types must stay on one thread, so they get their own.
@@ -68,7 +79,12 @@ pub async fn open(edge: Edge, dir: &Path) -> Result<Mouse> {
         .spawn(move || {
             runtime.block_on(async {
                 let opened = async {
-                    let capture = Capture::open(edge, &dir).await?;
+                    // Must come before every other call to a portal. Without it
+                    // only the switch key is missing.
+                    if desktop_entry::exists() {
+                        let _ = ashpd::register_host_app(desktop_entry::ID.try_into()?).await;
+                    }
+                    let capture = Capture::open(watch, &dir).await?;
                     let control = Control::open(&dir).await?;
                     anyhow::Ok((capture, control))
                 };
@@ -110,25 +126,54 @@ async fn run(
     let mut disabled = pin!(portal.receive_disabled().await?);
     let mut zones_changed = pin!(portal.receive_zones_changed().await?);
     capture.enable().await?;
+    let (switch_in, mut switch) = unbounded_channel();
+    let mut shortcut = Shortcut::start(capture.watch.switch_key, &switch_in);
 
     loop {
+        let pushed_until = capture.pushing.as_ref().map(|push| push.until);
         tokio::select! {
             Some(signal) = activated.next() => {
                 capture.active = signal.activation_id();
-                let position = signal.cursor_position().map_or(0.5, |(x, y)| {
-                    let point = Point { x: x.into(), y: y.into() };
-                    capture.screen.position(capture.edge, point)
-                });
-                events.send(CaptureEvent::Crossed { position })?;
+                let barrier = signal.barrier_id();
+                let Some((edge, position)) = capture.locate(barrier, signal.cursor_position())
+                else {
+                    capture.release(None).await?;
+                    continue;
+                };
+                let corner = capture.watch.corner.into();
+                if std::mem::take(&mut capture.called) || capture.watch.delay.is_zero() {
+                    capture.last_edge = Some(edge);
+                    events.send(CaptureEvent::Crossed { edge, position })?;
+                } else if capture.screen.in_corner(edge, position, corner) {
+                    capture.release(None).await?;
+                } else {
+                    let until = Instant::now() + capture.watch.delay;
+                    capture.pushing = Some(Push { edge, position, until, pulled: 0.0 });
+                }
+            }
+            () = sleep_until(pushed_until.unwrap_or_else(Instant::now)), if pushed_until.is_some() => {
+                if let Some(Push { edge, position, .. }) = capture.pushing.take() {
+                    capture.last_edge = Some(edge);
+                    events.send(CaptureEvent::Crossed { edge, position })?;
+                }
+            }
+            Some(()) = switch.recv() => {
+                // While the mouse is away, its keys arrive below instead.
+                if capture.active.is_none() && let Some(point) = capture.way_out() {
+                    capture.called = true;
+                    control.execute(&DeviceCommand::MoveTo(point))?;
+                }
             }
             Some(signal) = deactivated.next() => {
                 // Our own release also ends up here, but cleared `active`.
                 if capture.active.is_some() && capture.active == signal.activation_id() {
                     capture.active = None;
+                    capture.pushing = None;
                     events.send(CaptureEvent::Stopped)?;
                 }
             }
             Some(_) = disabled.next() => {
+                capture.pushing = None;
                 if capture.active.take().is_some() {
                     events.send(CaptureEvent::Stopped)?;
                 }
@@ -138,22 +183,40 @@ async fn run(
                 }
             }
             Some(_) = zones_changed.next() => {
-                capture.watch_edge().await?;
+                capture.watch_edges().await?;
                 capture.enable().await?;
                 events.send(CaptureEvent::ScreenChanged(capture.screen.clone()))?;
             }
             event = capture.events.next() => {
-                let event = event.context("KDE hat die Mausabfrage beendet")?;
-                if let Some(event) = capture.translate(event?)? {
-                    events.send(event)?;
+                let event = event.with_context(|| tr!("KDE hat die Mausabfrage beendet", "KDE stopped reading the mouse"))?;
+                match capture.translate(event?)? {
+                    Some(CaptureEvent::Stopped) => {
+                        capture.release(None).await?;
+                        events.send(CaptureEvent::Stopped)?;
+                    }
+                    Some(event) if capture.pushing.is_some() => capture.pushed(&event).await?,
+                    Some(event) => events.send(event)?,
+                    None => {}
                 }
             }
             event = control.events.next() => {
-                let event = event.context("KDE hat die Maussteuerung beendet")?;
+                let event = event.with_context(|| tr!("KDE hat die Maussteuerung beendet", "KDE stopped controlling the mouse"))?;
                 control.update(event?)?;
             }
             command = commands.recv() => match command {
                 Some(DeviceCommand::Release { at }) => capture.release(at).await?,
+                Some(DeviceCommand::Watch(watch)) => {
+                    if watch.switch_key != capture.watch.switch_key {
+                        shortcut.abort();
+                        shortcut = Shortcut::start(watch.switch_key, &switch_in);
+                    }
+                    let moved = watch.edges != capture.watch.edges;
+                    capture.watch = watch;
+                    if moved {
+                        capture.watch_edges().await?;
+                        capture.enable().await?;
+                    }
+                }
                 Some(command) => control.execute(&command)?,
                 None => return Ok(()),
             },
@@ -169,26 +232,83 @@ async fn libei(fd: OwnedFd, kind: ContextType) -> Result<(Connection, EiConvertE
         .context("libei-Verbindung fehlgeschlagen")
 }
 
+/// The mouse waits at the edge until it has pushed long enough.
+struct Push {
+    edge: Edge,
+    position: f32,
+    until: Instant,
+    pulled: f32,
+}
+
+/// Asks the desktop for the switch key.
+struct Shortcut;
+
+impl Shortcut {
+    /// Reports every use until the task is aborted.
+    fn start(key: SwitchKey, used: &UnboundedSender<()>) -> tokio::task::JoinHandle<()> {
+        let used = used.clone();
+        tokio::spawn(async move {
+            // Without the portal, or if the user declines, the edge still works.
+            if let Err(error) = Self::listen(key, used).await {
+                eprintln!("{error:#}");
+            }
+        })
+    }
+
+    async fn listen(key: SwitchKey, used: UnboundedSender<()>) -> Result<()> {
+        let trigger = match key {
+            SwitchKey::Off => return Ok(()),
+            SwitchKey::SuperShiftSpace => "LOGO+SHIFT+space",
+            SwitchKey::CtrlAltSpace => "CTRL+ALT+space",
+            SwitchKey::ScrollLock => "Scroll_Lock",
+        };
+        let portal = GlobalShortcuts::new().await?;
+        let mut activated = pin!(portal.receive_activated().await?);
+        let session = portal.create_session(Default::default()).await?;
+        let description = tr!("Maus zum anderen Rechner", "Mouse to the other computer");
+        let shortcut = NewShortcut::new("switch", description).preferred_trigger(trigger);
+        portal
+            .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
+            .await?
+            .response()?;
+        while activated.next().await.is_some() {
+            used.send(())?;
+        }
+        Ok(())
+    }
+}
+
 struct Capture {
     portal: Arc<InputCapture>,
     session: Session<InputCapture>,
     connection: Connection,
     events: EiConvertEventStream,
-    edge: Edge,
+    watch: Watch,
+    /// The side each barrier belongs to.
+    barriers: Vec<(BarrierID, Edge)>,
     screen: Screen,
     /// Identifies the running visit.
     active: Option<u32>,
+    pushing: Option<Push>,
+    /// The switch key sent the mouse to the edge.
+    called: bool,
+    last_edge: Option<Edge>,
+    held: Held,
 }
 
 impl Capture {
-    async fn open(edge: Edge, dir: &Path) -> Result<Self> {
-        let portal = InputCapture::new()
-            .await
-            .context("Der Desktop bietet das InputCapture-Portal nicht an")?;
+    async fn open(watch: Watch, dir: &Path) -> Result<Self> {
+        let portal = InputCapture::new().await.context(tr!(
+            "Der Desktop bietet das InputCapture-Portal nicht an",
+            "The desktop does not offer the InputCapture portal"
+        ))?;
         let session = Self::start(&portal, Token::new(dir, CAPTURE_TOKEN))
             .await
-            .context("Mausabfrage nicht erlaubt")?;
-        let screen = Self::set_barriers(&portal, &session, edge).await?;
+            .context(tr!(
+                "Lesen von Maus und Tastatur nicht erlaubt",
+                "Reading mouse and keyboard was not allowed"
+            ))?;
+        let (screen, barriers) = Self::set_barriers(&portal, &session, &watch.edges).await?;
         let fd = portal.connect_to_eis(&session, Default::default()).await?;
         let (connection, events) = libei(fd, ContextType::Receiver).await?;
         Ok(Self {
@@ -196,25 +316,30 @@ impl Capture {
             session,
             connection,
             events,
-            edge,
+            watch,
+            barriers,
             screen,
             active: None,
+            pushing: None,
+            called: false,
+            last_edge: None,
+            held: Held::default(),
         })
     }
 
     async fn start(portal: &InputCapture, token: Token) -> Result<Session<InputCapture>> {
+        let wanted = Capabilities::POINTER | Capabilities::KEYBOARD;
         let session = match portal.create_session2(Default::default()).await {
             Ok(session) => session,
             // Version 1 of the portal cannot remember the permission.
             Err(ashpd::Error::RequiresVersion(..)) => {
-                let options =
-                    CreateSessionOptions::default().set_capabilities(Capabilities::POINTER);
+                let options = CreateSessionOptions::default().set_capabilities(wanted);
                 return Ok(portal.create_session(None, options).await?.0);
             }
             Err(error) => return Err(error.into()),
         };
         let options = StartOptions::default()
-            .set_capabilities(Capabilities::POINTER)
+            .set_capabilities(wanted)
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
             .set_restore_token(token.load());
         let response = portal.start(&session, None, options).await?.response()?;
@@ -225,8 +350,8 @@ impl Capture {
     async fn set_barriers(
         portal: &InputCapture,
         session: &Session<InputCapture>,
-        edge: Edge,
-    ) -> Result<Screen> {
+        edges: &[Edge],
+    ) -> Result<(Screen, Vec<(BarrierID, Edge)>)> {
         let zones = portal.zones(session, Default::default()).await?;
         let zones = zones.response()?;
         let monitors = zones
@@ -242,35 +367,107 @@ impl Capture {
             })
             .collect::<Result<_>>()?;
         let screen = Screen::new(monitors)?;
-        let barriers: Vec<_> = (1..)
-            .filter_map(BarrierID::new)
-            .zip(screen.outermost(edge))
-            .map(|(id, monitor)| Barrier::new(id, barrier_line(monitor, edge)))
+        let lines = edges.iter().flat_map(|edge| {
+            let monitors = screen.outermost(*edge);
+            monitors.map(|monitor| (*edge, barrier_line(monitor, *edge)))
+        });
+        let lines: Vec<_> = (1..).filter_map(BarrierID::new).zip(lines).collect();
+        let barriers: Vec<_> = lines
+            .iter()
+            .map(|(id, (_, line))| Barrier::new(*id, *line))
             .collect();
         let response = portal
             .set_pointer_barriers(session, &barriers, zones.zone_set(), Default::default())
             .await?
             .response()?;
         ensure!(
-            response.failed_barriers().len() < barriers.len(),
-            "Dieser Bildschirmrand lässt sich nicht überwachen"
+            barriers.is_empty() || response.failed_barriers().len() < barriers.len(),
+            tr!(
+                "Dieser Bildschirmrand lässt sich nicht überwachen",
+                "This edge of the screen cannot be watched"
+            )
         );
-        Ok(screen)
+        let sides = lines.into_iter().map(|(id, (edge, _))| (id, edge));
+        let sides = sides.collect();
+        Ok((screen, sides))
     }
 
-    async fn watch_edge(&mut self) -> Result<()> {
-        self.screen = Self::set_barriers(&self.portal, &self.session, self.edge).await?;
+    async fn watch_edges(&mut self) -> Result<()> {
+        (self.screen, self.barriers) =
+            Self::set_barriers(&self.portal, &self.session, &self.watch.edges).await?;
         Ok(())
+    }
+
+    /// Which side the pointer hit, and where.
+    fn locate(
+        &self,
+        barrier: Option<ActivatedBarrier>,
+        cursor: Option<(f32, f32)>,
+    ) -> Option<(Edge, f32)> {
+        let cursor = cursor.map(|(x, y)| Point {
+            x: x.into(),
+            y: y.into(),
+        });
+        let known = match barrier {
+            Some(ActivatedBarrier::Barrier(id)) => {
+                let side = self.barriers.iter().find(|(known, _)| *known == id);
+                side.map(|(_, edge)| *edge)
+            }
+            _ => None,
+        };
+        let edge = known.or_else(|| self.screen.closest_edge(cursor?, &self.watch.edges))?;
+        let position = cursor.map_or(0.5, |cursor| self.screen.position(edge, cursor));
+        Some((edge, position))
+    }
+
+    /// A place beyond the edge, so the pointer hits its barrier.
+    fn way_out(&self) -> Option<Point> {
+        let last = self.last_edge.filter(|e| self.watch.edges.contains(e));
+        let edge = last.or(self.watch.edges.first().copied())?;
+        let inside = self.screen.entry(edge, 0.5);
+        let (dx, dy) = match edge {
+            Edge::Left => (-1.0, 0.0),
+            Edge::Right => (1.0, 0.0),
+            Edge::Top => (0.0, -1.0),
+            Edge::Bottom => (0.0, 1.0),
+        };
+        Some(Point {
+            x: inside.x + 3.0 * dx,
+            y: inside.y + 3.0 * dy,
+        })
+    }
+
+    /// Something happens while the mouse still pushes. Everything but pushing
+    /// on means that the user wants to stay.
+    async fn pushed(&mut self, event: &CaptureEvent) -> Result<()> {
+        let Some(push) = &mut self.pushing else {
+            return Ok(());
+        };
+        if let CaptureEvent::Motion { dx, dy } = event {
+            let outward = match push.edge {
+                Edge::Left => -dx,
+                Edge::Right => *dx,
+                Edge::Top => -dy,
+                Edge::Bottom => *dy,
+            };
+            push.pulled = (push.pulled - outward).max(0.0);
+            if push.pulled < PULL_BACK {
+                return Ok(());
+            }
+        }
+        self.release(None).await
     }
 
     async fn enable(&self) -> Result<()> {
         self.portal
             .enable(&self.session, Default::default())
             .await
-            .context("Bildschirmrand wird nicht überwacht")
+            .context("edge of the screen is not watched")
     }
 
     async fn release(&mut self, at: Option<Point>) -> Result<()> {
+        self.pushing = None;
+        self.held.clear();
         // Without an active visit there is nothing to release.
         let Some(id) = self.active.take() else {
             return Ok(());
@@ -281,19 +478,28 @@ impl Capture {
         self.portal
             .release(&self.session, options)
             .await
-            .context("Maus nicht freigegeben")
+            .context("mouse not released")
     }
 
-    fn translate(&self, event: EiEvent) -> Result<Option<CaptureEvent>> {
+    fn translate(&mut self, event: EiEvent) -> Result<Option<CaptureEvent>> {
         Ok(match event {
             EiEvent::SeatAdded(event) => {
                 event.seat.bind_capabilities(
-                    DeviceCapability::Pointer | DeviceCapability::Button | DeviceCapability::Scroll,
+                    DeviceCapability::Pointer
+                        | DeviceCapability::Button
+                        | DeviceCapability::Scroll
+                        | DeviceCapability::Keyboard,
                 );
                 self.connection.flush()?;
                 None
             }
-            EiEvent::Disconnected(_) => bail!("KDE hat die Mausabfrage beendet"),
+            EiEvent::Disconnected(_) => bail!(
+                "{}",
+                tr!(
+                    "KDE hat die Mausabfrage beendet",
+                    "KDE stopped reading the mouse"
+                )
+            ),
             EiEvent::PointerMotion(event) => Some(CaptureEvent::Motion {
                 dx: event.dx,
                 dy: event.dy,
@@ -306,6 +512,18 @@ impl Capture {
                         button: *button,
                         pressed: event.state == ButtonState::Press,
                     })
+            }
+            EiEvent::KeyboardKey(event) => {
+                let key = Key(event.key.try_into()?);
+                let pressed = event.state == KeyState::Press;
+                let is_new = self.held.update(key, pressed);
+                if pressed && is_new && self.held.is_switch(key, self.watch.switch_key) {
+                    Some(CaptureEvent::Stopped)
+                } else {
+                    self.watch
+                        .keyboard
+                        .then_some(CaptureEvent::Key { key, pressed })
+                }
             }
             EiEvent::ScrollDiscrete(event) => Some(CaptureEvent::Scroll {
                 x: event.discrete_dx,
@@ -339,19 +557,21 @@ struct Control {
     connection: Connection,
     events: EiConvertEventStream,
     pointer: Option<Device>,
+    keyboard: Option<Device>,
     sequence: u32,
     started: Instant,
 }
 
 impl Control {
     async fn open(dir: &Path) -> Result<Self> {
-        let portal = RemoteDesktop::new()
-            .await
-            .context("Der Desktop bietet das RemoteDesktop-Portal nicht an")?;
+        let portal = RemoteDesktop::new().await.context(tr!(
+            "Der Desktop bietet das RemoteDesktop-Portal nicht an",
+            "The desktop does not offer the RemoteDesktop portal"
+        ))?;
         let token = Token::new(dir, CONTROL_TOKEN);
         let session = portal.create_session(Default::default()).await?;
         let options = SelectDevicesOptions::default()
-            .set_devices(DeviceType::POINTER)
+            .set_devices(DeviceType::POINTER | DeviceType::KEYBOARD)
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
             .set_restore_token(token.load().as_deref());
         portal.select_devices(&session, options).await?;
@@ -359,7 +579,10 @@ impl Control {
             .start(&session, None, Default::default())
             .await?
             .response()
-            .context("Maussteuerung nicht erlaubt")?;
+            .context(tr!(
+                "Steuern von Maus und Tastatur nicht erlaubt",
+                "Controlling mouse and keyboard was not allowed"
+            ))?;
         token.store(response.restore_token())?;
         let fd = portal.connect_to_eis(&session, Default::default()).await?;
         let (connection, events) = libei(fd, ContextType::Sender).await?;
@@ -368,19 +591,28 @@ impl Control {
             connection,
             events,
             pointer: None,
+            keyboard: None,
             sequence: 0,
             started: Instant::now(),
         };
         tokio::time::timeout(DEVICE_TIMEOUT, control.wait_for_pointer())
             .await
-            .context("KDE stellt keinen steuerbaren Mauszeiger bereit")??;
+            .context(tr!(
+                "KDE stellt keinen steuerbaren Mauszeiger bereit",
+                "KDE offers no pointer to control"
+            ))??;
         Ok(control)
     }
 
     async fn wait_for_pointer(&mut self) -> Result<()> {
         while self.pointer.is_none() {
             let event = self.events.next().await;
-            self.update(event.context("KDE hat die Maussteuerung beendet")??)?;
+            self.update(event.with_context(|| {
+                tr!(
+                    "KDE hat die Maussteuerung beendet",
+                    "KDE stopped controlling the mouse"
+                )
+            })??)?;
         }
         Ok(())
     }
@@ -390,23 +622,39 @@ impl Control {
             EiEvent::SeatAdded(event) => event.seat.bind_capabilities(
                 DeviceCapability::PointerAbsolute
                     | DeviceCapability::Button
-                    | DeviceCapability::Scroll,
+                    | DeviceCapability::Scroll
+                    | DeviceCapability::Keyboard,
             ),
-            EiEvent::DeviceResumed(event)
-                if event
-                    .device
-                    .has_capability(DeviceCapability::PointerAbsolute) =>
-            {
+            EiEvent::DeviceResumed(event) => {
+                let has = |capability| event.device.has_capability(capability);
+                let (pointer, keyboard) = (
+                    has(DeviceCapability::PointerAbsolute),
+                    has(DeviceCapability::Keyboard),
+                );
+                if !pointer && !keyboard {
+                    return Ok(());
+                }
                 self.sequence += 1;
                 event
                     .device
                     .device()
                     .start_emulating(event.serial, self.sequence);
-                self.pointer = Some(event.device);
+                if keyboard {
+                    self.keyboard = Some(event.device.clone());
+                }
+                if pointer {
+                    self.pointer = Some(event.device);
+                }
             }
             EiEvent::DevicePaused(event) => self.forget(&event.device),
             EiEvent::DeviceRemoved(event) => self.forget(&event.device),
-            EiEvent::Disconnected(_) => bail!("KDE hat die Maussteuerung beendet"),
+            EiEvent::Disconnected(_) => bail!(
+                "{}",
+                tr!(
+                    "KDE hat die Maussteuerung beendet",
+                    "KDE stopped controlling the mouse"
+                )
+            ),
             _ => {}
         }
         self.connection.flush()?;
@@ -414,14 +662,20 @@ impl Control {
     }
 
     fn forget(&mut self, device: &Device) {
-        if self.pointer.as_ref() == Some(device) {
-            self.pointer = None;
+        for slot in [&mut self.pointer, &mut self.keyboard] {
+            if slot.as_ref() == Some(device) {
+                *slot = None;
+            }
         }
     }
 
     fn execute(&self, command: &DeviceCommand) -> Result<()> {
         // Briefly missing while monitors are being rearranged.
-        let Some(device) = &self.pointer else {
+        let device = match command {
+            DeviceCommand::Key { .. } => &self.keyboard,
+            _ => &self.pointer,
+        };
+        let Some(device) = device else {
             return Ok(());
         };
         match command {
@@ -446,7 +700,17 @@ impl Control {
                     scroll.scroll_discrete(*x, *y);
                 }
             }
-            DeviceCommand::Release { .. } => return Ok(()),
+            DeviceCommand::Key { key, pressed } => {
+                if let Some(keyboard) = device.interface::<ei::Keyboard>() {
+                    let state = if *pressed {
+                        KeyState::Press
+                    } else {
+                        KeyState::Released
+                    };
+                    keyboard.key(key.0.into(), state);
+                }
+            }
+            DeviceCommand::Release { .. } | DeviceCommand::Watch(_) => return Ok(()),
         }
         let time = self.started.elapsed().as_micros() as u64;
         device.device().frame(self.connection.serial(), time);
@@ -470,7 +734,7 @@ impl Token {
     fn store(&self, token: Option<&str>) -> Result<()> {
         match token {
             Some(token) => fs::write(&self.0, token)
-                .with_context(|| format!("{} nicht schreibbar", self.0.display())),
+                .with_context(|| format!("cannot write {}", self.0.display())),
             None => Ok(()),
         }
     }

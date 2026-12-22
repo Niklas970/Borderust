@@ -2,8 +2,10 @@
 //! the mouse, and tells the window what is going on.
 
 use std::{
+    cell::RefCell,
     net::SocketAddrV4,
     path::{Path, PathBuf},
+    sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -13,21 +15,28 @@ use tokio::{
     sync::{
         Notify,
         mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
     },
     time::{sleep, timeout},
 };
 
 use crate::{
-    config::Peer,
-    device,
+    clipboard::Clipboard,
+    config::{Config, Peer, Settings},
+    device::{self, Watch},
     discovery::Discovery,
-    identity::Identity,
+    identity::{Fingerprint, Identity},
+    lang,
     link::Port,
-    meeting,
+    lock,
+    meeting::{self, Everyone},
+    notice,
     pairing::{self, Ask},
     protocol::Edge,
-    share::{self, Sharing},
+    selftest::{self, Check, Facts},
+    share::{self, Event, Overview, Tools},
     tls::Trust,
+    tr, wake,
 };
 
 pub const DEFAULT_PORT: u16 = 24850;
@@ -39,6 +48,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
+    /// Comes first and after every change.
+    Config(Config),
     /// Looking for a computer to pair with.
     Searching,
     /// The user has to compare the codes.
@@ -55,30 +66,32 @@ pub enum Status {
         peer: String,
     },
     /// The desktop may be asking for permission.
-    Preparing {
-        peer: String,
-        edge: Edge,
-    },
-    Sharing {
-        peer: String,
-        edge: Edge,
-        state: Sharing,
-    },
+    Preparing,
+    Sharing(Overview),
     Paused,
     Failed(String),
+    /// The answer to [`Command::Check`].
+    Checked(Vec<Check>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Shares the mouse, after pairing if there is no peer yet.
     Start,
-    /// Pairs again and replaces the peer.
+    /// Pairs one more computer.
     Pair {
         address: Option<SocketAddrV4>,
     },
     Pause,
     SameCode(bool),
     Edge(Edge),
+    Settings(Settings),
+    /// Moves a peer to another side.
+    Arrange(Fingerprint, Edge),
+    Remove(Fingerprint),
+    Wake(Fingerprint),
+    /// Looks for problems.
+    Check,
     Quit,
 }
 
@@ -88,8 +101,17 @@ pub struct Session {
     pub thread: JoinHandle<()>,
 }
 
-/// Starts right away. `dir` holds the key and the settings.
-pub fn start(dir: PathBuf, port: u16) -> Result<Session> {
+/// Where a session keeps its things.
+#[derive(Debug, Clone)]
+pub struct Folders {
+    /// The key and the settings.
+    pub config: PathBuf,
+    /// Files that arrive with the clipboard. Emptied at every start.
+    pub received: PathBuf,
+}
+
+/// Starts right away.
+pub fn start(folders: Folders, port: u16) -> Result<Session> {
     let (commands, commands_out) = unbounded_channel();
     let (status_in, status) = unbounded_channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -98,7 +120,7 @@ pub fn start(dir: PathBuf, port: u16) -> Result<Session> {
         .build()?;
     let thread = thread::Builder::new()
         .name("borderust-session".into())
-        .spawn(move || runtime.block_on(run(&dir, port, commands_out, &status_in)))?;
+        .spawn(move || runtime.block_on(run(&folders, port, commands_out, &status_in)))?;
     Ok(Session {
         commands,
         status,
@@ -107,19 +129,40 @@ pub fn start(dir: PathBuf, port: u16) -> Result<Session> {
 }
 
 async fn run(
-    dir: &Path,
+    folders: &Folders,
     port: u16,
     mut commands: UnboundedReceiver<Command>,
     status: &UnboundedSender<Status>,
 ) {
+    share::clean(&folders.received);
+    let store = Store {
+        dir: &folders.config,
+        status,
+        config: RefCell::default(),
+        sharing: RefCell::default(),
+        overview: RefCell::default(),
+    };
     let mut job = Command::Start;
+    // Never overwrites settings that only have a typo.
+    match Config::load(&folders.config) {
+        Ok(config) => {
+            lang::set(config.settings.language);
+            store.config.replace(config);
+        }
+        Err(error) => {
+            store.report(Status::Failed(format!("{error:#}")));
+            while !matches!(commands.recv().await, None | Some(Command::Quit)) {}
+            return;
+        }
+    }
+    store.report(Status::Config(store.config()));
     while job != Command::Quit {
         let (answers_in, answers) = unbounded_channel();
         let stop = Notify::new();
         let context = Job {
-            dir,
+            folders,
             port,
-            status,
+            store: &store,
             stop: &stop,
         };
         let mut work = Box::pin(context.run(job, answers));
@@ -130,6 +173,19 @@ async fn run(
                 command = commands.recv() => match command {
                     Some(answer @ (Command::SameCode(_) | Command::Edge(_))) => {
                         let _ = answers_in.send(answer);
+                    }
+                    Some(Command::Settings(settings)) => {
+                        lang::set(settings.language);
+                        store.change(|config| config.settings = settings);
+                    }
+                    Some(Command::Arrange(who, edge)) => {
+                        store.change(|config| config.arrange(who, edge));
+                    }
+                    Some(Command::Wake(who)) => store.wake(who),
+                    Some(Command::Check) => store.check(port),
+                    Some(Command::Remove(who)) => {
+                        store.change(|config| config.peers.retain(|p| p.fingerprint != who));
+                        break Command::Start;
                     }
                     Some(next) => break next,
                     None => break Command::Quit,
@@ -143,10 +199,104 @@ async fn run(
     }
 }
 
-struct Job<'a> {
+/// The settings, on disk, in the window and in the running job.
+struct Store<'a> {
     dir: &'a Path,
-    port: u16,
     status: &'a UnboundedSender<Status>,
+    config: RefCell<Config>,
+    sharing: RefCell<Option<Running>>,
+    overview: RefCell<Option<Overview>>,
+}
+
+/// The running job, as far as others need it.
+struct Running {
+    configs: UnboundedSender<Config>,
+    everyone: Everyone,
+    clipboard: bool,
+}
+
+impl Store<'_> {
+    fn report(&self, status: Status) {
+        // Fails only while the program is closing.
+        let _ = self.status.send(status);
+    }
+
+    fn config(&self) -> Config {
+        self.config.borrow().clone()
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Config)) {
+        let before = self.config();
+        change(&mut self.config.borrow_mut());
+        let config = self.config();
+        if config == before {
+            return;
+        }
+        if let Err(error) = config.save(self.dir) {
+            eprintln!("{error:#}");
+        }
+        self.report(Status::Config(config.clone()));
+        if let Some(sharing) = &*self.sharing.borrow() {
+            let _ = sharing.configs.send(config);
+        }
+    }
+
+    fn wake(&self, who: Fingerprint) {
+        let config = self.config();
+        let Some(peer) = config.peer(who) else {
+            return;
+        };
+        if let Some(mac) = peer.mac
+            && let Err(error) = wake::wake(mac, *peer.address.ip())
+        {
+            eprintln!("{error:#}");
+        }
+    }
+
+    fn check(&self, port: u16) {
+        let sharing = self.sharing.borrow();
+        let facts = Facts {
+            config: self.config(),
+            port,
+            overview: self.overview.borrow().clone(),
+            found: sharing
+                .as_ref()
+                .map(|s| s.everyone.borrow().clone())
+                .unwrap_or_default(),
+            clipboard: sharing.as_ref().is_some_and(|s| s.clipboard),
+        };
+        let status = self.status.clone();
+        tokio::spawn(async move {
+            let _ = status.send(Status::Checked(selftest::run(facts).await));
+        });
+    }
+
+    fn heard(&self, event: Event) {
+        match event {
+            Event::Overview(overview) => {
+                let last = self.overview.replace(Some(overview.clone()));
+                if self.config.borrow().settings.notice
+                    && let Some(text) = last.and_then(|last| overview.notice(&last))
+                {
+                    notice::show(text);
+                }
+                self.report(Status::Sharing(overview));
+            }
+            Event::Arrange(who, edge) => self.change(|config| config.arrange(who, edge)),
+            Event::Seen(who, address) => self.change(|config| {
+                if let Some(peer) = config.peer_mut(who) {
+                    peer.address = address;
+                    peer.mac = wake::mac_of(*address.ip()).or(peer.mac);
+                }
+            }),
+        }
+    }
+}
+
+struct Job<'a> {
+    folders: &'a Folders,
+    port: u16,
+    store: &'a Store<'a>,
     stop: &'a Notify,
 }
 
@@ -156,18 +306,13 @@ impl Job<'_> {
             Command::Start => self.start(None, false, answers).await,
             Command::Pair { address } => self.start(address, true, answers).await,
             _ => {
-                self.report(Status::Paused);
+                self.store.report(Status::Paused);
                 Ok(())
             }
         };
         if let Err(error) = result {
-            self.report(Status::Failed(format!("{error:#}")));
+            self.store.report(Status::Failed(format!("{error:#}")));
         }
-    }
-
-    fn report(&self, status: Status) {
-        // Fails only while the program is closing.
-        let _ = self.status.send(status);
     }
 
     async fn start(
@@ -176,33 +321,35 @@ impl Job<'_> {
         pair: bool,
         answers: UnboundedReceiver<Command>,
     ) -> Result<()> {
-        let identity = Identity::load_or_create(self.dir)?;
-        let known = if pair { None } else { Peer::load(self.dir)? };
-        let peer = match known {
-            Some(peer) => peer,
-            None => {
-                let port = self.open_port(&identity, Trust::Anyone).await?;
-                let paired = tokio::select! {
-                    paired = self.pair(&port, &identity, address, answers) => Some(paired),
-                    () = self.stop.notified() => None,
-                };
-                port.close().await;
-                match paired {
-                    Some(peer) => peer?,
-                    None => return Ok(()),
+        let identity = Identity::load_or_create(&self.folders.config)?;
+        if pair || self.store.config().peers.is_empty() {
+            let port = self.open_port(&identity, Trust::Anyone).await?;
+            let paired = tokio::select! {
+                paired = self.pair(&port, &identity, address, answers) => Some(paired),
+                () = self.stop.notified() => None,
+            };
+            port.close().await;
+            match paired {
+                Some(peer) => {
+                    let peer = peer?;
+                    self.store.change(|config| config.add(peer));
                 }
+                None => return Ok(()),
             }
-        };
-        let trust = Trust::Only(peer.fingerprint);
-        let port = self.open_port(&identity, trust).await?;
-        let result = self.share(&port, &identity, &peer).await;
+        }
+        let peers = self.store.config().peers;
+        let trusted: Arc<[_]> = peers.iter().map(|p| p.fingerprint).collect();
+        let port = self.open_port(&identity, Trust::Only(trusted)).await?;
+        let result = self.share(&port, &identity, &peers).await;
+        self.store.sharing.take();
+        self.store.overview.take();
         port.close().await;
         result
     }
 
     async fn open_port(&self, identity: &Identity, trust: Trust) -> Result<Port> {
         for _ in 1..PORT_ATTEMPTS {
-            if let Ok(port) = Port::open(self.port, identity, trust) {
+            if let Ok(port) = Port::open(self.port, identity, trust.clone()) {
                 return Ok(port);
             }
             sleep(PORT_DELAY).await;
@@ -217,40 +364,47 @@ impl Job<'_> {
         address: Option<SocketAddrV4>,
         answers: UnboundedReceiver<Command>,
     ) -> Result<Peer> {
-        self.report(Status::Searching);
+        self.store.report(Status::Searching);
         let own = identity.fingerprint();
-        let discovery = discover(identity, port, true);
-        let (link, is_caller) = meeting::meet_stranger(port, own, discovery, address).await?;
+        let (_discovery, everyone) = discover(identity, port, true);
+        let (link, is_caller) = meeting::meet_stranger(port, own, everyone, address).await?;
         let mut window = Window { job: self, answers };
-        let peer = pairing::pair(link, own, is_caller, &mut window).await?;
-        peer.save(self.dir)?;
-        Ok(peer)
+        pairing::pair(link, own, is_caller, &mut window).await
     }
 
-    async fn share(&self, port: &Port, identity: &Identity, peer: &Peer) -> Result<()> {
-        let (name, edge) = (peer.name.clone(), peer.edge);
-        self.report(Status::Preparing {
-            peer: name.clone(),
-            edge,
-        });
+    async fn share(&self, port: &Port, identity: &Identity, peers: &[Peer]) -> Result<()> {
+        self.store.report(Status::Preparing);
+        let config = self.store.config();
+        let edges = config.peers.iter().map(|p| p.edge).collect();
+        let watch = Watch::new(edges, &config.settings);
         let mouse = tokio::select! {
-            mouse = device::open(edge, self.dir) => mouse?,
+            mouse = device::open(watch, &self.folders.config) => mouse?,
             () = self.stop.notified() => return Ok(()),
         };
-        let discovery = discover(identity, port, false);
-        let (links_in, links) = mpsc::channel(1);
-        let own = identity.fingerprint();
-        let mut sharing = Box::pin(share::run(mouse, edge, links, |state| {
-            self.report(Status::Sharing {
-                peer: name.clone(),
-                edge,
-                state,
-            });
+        let clipboard = Clipboard::open().inspect_err(|error| eprintln!("{error:#}"));
+        let tools = Tools {
+            clipboard: clipboard.ok(),
+            locked: lock::watch(),
+            folder: self.folders.received.clone(),
+        };
+        let (configs_in, configs) = unbounded_channel();
+        // The settings may have changed while the desktop was asking.
+        let config = self.store.config();
+
+        let (_discovery, everyone) = discover(identity, port, false);
+        self.store.sharing.replace(Some(Running {
+            configs: configs_in,
+            everyone: everyone.clone(),
+            clipboard: tools.clipboard.is_some(),
         }));
+        let (links_in, links) = mpsc::channel(4);
+        let own = identity.fingerprint();
+        let watcher = |event| self.store.heard(event);
+        let mut sharing = Box::pin(share::run(mouse, tools, config, links, configs, watcher));
         // Ends the links with it, so sharing can put everything back in place.
         let connecting = async {
             tokio::select! {
-                result = meeting::stay_connected(port, own, discovery, peer, links_in) => result,
+                result = meeting::stay_connected(port, own, everyone, peers, links_in) => result,
                 () = self.stop.notified() => Ok(()),
             }
         };
@@ -264,11 +418,18 @@ impl Job<'_> {
 
 /// Without the search the other computer may still find us, or we know its
 /// address.
-fn discover(identity: &Identity, port: &Port, pairing: bool) -> Option<Discovery> {
-    let number = port.number().ok()?;
-    Discovery::start(identity.fingerprint(), number, pairing)
-        .inspect_err(|error| eprintln!("{error:#}"))
-        .ok()
+fn discover(identity: &Identity, port: &Port, pairing: bool) -> (Option<Discovery>, Everyone) {
+    let started = port
+        .number()
+        .and_then(|number| Discovery::start(identity.fingerprint(), number, pairing))
+        .inspect_err(|error| eprintln!("{error:#}"));
+    match started {
+        Ok(discovery) => {
+            let everyone = discovery.found.clone();
+            (Some(discovery), everyone)
+        }
+        Err(_) => (None, watch::channel(vec![]).1),
+    }
 }
 
 /// Asks the questions in the window.
@@ -280,7 +441,11 @@ struct Window<'a> {
 impl Window<'_> {
     async fn answer<T>(&mut self, pick: impl Fn(Command) -> Option<T>) -> Result<T> {
         loop {
-            let answer = self.answers.recv().await.context("Kopplung abgebrochen")?;
+            let answer = self
+                .answers
+                .recv()
+                .await
+                .with_context(|| tr!("Kopplung abgebrochen", "Pairing cancelled"))?;
             if let Some(answer) = pick(answer) {
                 return Ok(answer);
             }
@@ -290,7 +455,7 @@ impl Window<'_> {
 
 impl Ask for Window<'_> {
     async fn same_code(&mut self, peer: &str, code: &str) -> Result<bool> {
-        self.job.report(Status::CompareCode {
+        self.job.store.report(Status::CompareCode {
             peer: peer.to_owned(),
             code: code.to_owned(),
         });
@@ -302,7 +467,7 @@ impl Ask for Window<'_> {
     }
 
     async fn edge(&mut self, peer: &str) -> Result<Edge> {
-        self.job.report(Status::ChooseEdge {
+        self.job.store.report(Status::ChooseEdge {
             peer: peer.to_owned(),
         });
         self.answer(|answer| match answer {
@@ -313,7 +478,7 @@ impl Ask for Window<'_> {
     }
 
     fn wait_for_peer(&mut self, peer: &str) {
-        self.job.report(Status::AwaitPeer {
+        self.job.store.report(Status::AwaitPeer {
             peer: peer.to_owned(),
         });
     }

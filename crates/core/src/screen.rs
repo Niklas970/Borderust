@@ -1,6 +1,7 @@
 //! Geometry of all monitors of one computer.
 
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 
 use crate::protocol::Edge;
 
@@ -19,7 +20,7 @@ pub struct Point {
     pub y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -106,6 +107,27 @@ impl Screen {
             "Kein nutzbarer Bildschirm gefunden"
         );
         Ok(Self { monitors })
+    }
+
+    pub fn monitors(&self) -> &[Rect] {
+        &self.monitors
+    }
+
+    /// Whether a place along `edge` is less than `size` pixels away from one
+    /// of its ends.
+    pub fn in_corner(&self, edge: Edge, position: f32, size: f64) -> bool {
+        let (start, end) = self.span(edge);
+        let along = f64::from(position) * (end - start);
+        along < size || end - start - along < size
+    }
+
+    /// The edge closest to a point.
+    pub fn closest_edge(&self, point: Point, among: &[Edge]) -> Option<Edge> {
+        let distance = |edge: &Edge| (split(*edge, point).0 - self.line(*edge)).abs();
+        among
+            .iter()
+            .copied()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
     }
 
     /// The monitors that touch the outermost line at `edge`.

@@ -4,11 +4,14 @@
 use std::{net::UdpSocket, path::Path, time::Duration};
 
 use borderust_core::{
-    config::Peer,
+    config::{Config, Settings},
     protocol::Edge,
-    session::{self, Command, Session, Status},
+    session::{self, Command, Folders, Session, Status},
 };
 use tokio::time::timeout;
+
+/// Only one test at a time may look for strangers, or they find each other.
+static SEARCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn free_port() -> u16 {
     let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
@@ -32,22 +35,32 @@ async fn pair(session: &mut Session, edge: Edge) -> String {
                 session.commands.send(Command::SameCode(true)).unwrap();
             }
             Status::ChooseEdge { .. } => session.commands.send(Command::Edge(edge)).unwrap(),
-            Status::Preparing { .. } => return seen,
+            Status::Preparing => return seen,
             Status::Failed(error) => panic!("{error}"),
             _ => {}
         }
     }
 }
 
+fn start(dir: &Path, port: u16) -> Session {
+    let folders = Folders {
+        config: dir.into(),
+        received: dir.join("received"),
+    };
+    session::start(folders, port).unwrap()
+}
+
 fn edge(dir: &Path) -> Edge {
-    Peer::load(dir).unwrap().unwrap().edge
+    Config::load(dir).unwrap().peers[0].edge
 }
 
 #[tokio::test]
 async fn two_computers_pair() {
+    let _alone = SEARCH.lock().await;
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let ports = [free_port(), free_port()];
-    let [mut a, mut b] = [0, 1].map(|i| session::start(dirs[i].path().into(), ports[i]).unwrap());
+    let [mut a, mut b] = [0, 1].map(|i| start(dirs[i].path(), ports[i]));
+    assert_eq!(next(&mut a).await, Status::Config(Config::default()));
     assert_eq!(next(&mut a).await, Status::Searching);
     let address = format!("127.0.0.1:{}", ports[1]).parse().unwrap();
     let pair_again = Command::Pair {
@@ -66,4 +79,27 @@ async fn two_computers_pair() {
         session.commands.send(Command::Quit).unwrap();
         session.thread.join().unwrap();
     }
+}
+
+#[tokio::test]
+async fn settings_are_kept() {
+    let _alone = SEARCH.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = start(dir.path(), free_port());
+    let settings = Settings {
+        speed: 2.0,
+        ..Settings::default()
+    };
+    let change = Command::Settings(settings.clone());
+    session.commands.send(change).unwrap();
+    loop {
+        if let Status::Config(config) = next(&mut session).await
+            && config.settings == settings
+        {
+            break;
+        }
+    }
+    assert_eq!(Config::load(dir.path()).unwrap().settings, settings);
+    session.commands.send(Command::Quit).unwrap();
+    session.thread.join().unwrap();
 }

@@ -6,8 +6,9 @@ use std::{collections::HashMap, net::SocketAddrV4};
 
 use anyhow::{Context, Result};
 use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
+use tokio::{sync::watch, task::JoinHandle};
 
-use crate::{identity::Fingerprint, link::host_name};
+use crate::{identity::Fingerprint, link::host_name, tr};
 
 const SERVICE: &str = "_borderust._udp.local.";
 const ID: &str = "id";
@@ -23,15 +24,18 @@ pub struct Found {
 
 pub struct Discovery {
     daemon: ServiceDaemon,
-    events: Receiver<ServiceEvent>,
-    own: Fingerprint,
-    found: HashMap<String, Found>,
+    listener: JoinHandle<()>,
+    /// Everyone who is there right now.
+    pub found: watch::Receiver<Vec<Found>>,
 }
 
 impl Discovery {
     /// Announces this computer and starts looking for others.
     pub fn start(own: Fingerprint, port: u16, pairing: bool) -> Result<Self> {
-        let daemon = ServiceDaemon::new().context("Suche im Netzwerk nicht möglich")?;
+        let daemon = ServiceDaemon::new().context(tr!(
+            "Suche im Netzwerk nicht möglich",
+            "Cannot search the network"
+        ))?;
         // The names must be unique in the network, host names are not always.
         let instance: String = own.as_bytes()[..8]
             .iter()
@@ -53,60 +57,66 @@ impl Discovery {
         .enable_addr_auto();
         daemon.register(service)?;
         let events = daemon.browse(SERVICE)?;
+        let (found_in, found) = watch::channel(vec![]);
+        let listener = tokio::spawn(listen(events, own, found_in));
         Ok(Self {
             daemon,
-            events,
-            own,
-            found: HashMap::new(),
+            listener,
+            found,
         })
     }
+}
 
-    /// Waits until something changes. Pending forever if the search broke.
-    pub async fn changed(&mut self) {
-        loop {
-            match self.events.recv_async().await {
-                Ok(ServiceEvent::ServiceResolved(service)) => {
-                    let text = |key| service.get_property_val_str(key);
-                    let Some(Ok(fingerprint)) = text(ID).map(str::parse) else {
-                        continue;
-                    };
-                    if fingerprint == self.own {
-                        continue;
-                    }
-                    let mut addresses: Vec<_> = service
-                        .get_addresses_v4()
-                        .into_iter()
-                        .map(|ip| SocketAddrV4::new(ip, service.port))
-                        .collect();
-                    addresses.sort();
-                    let found = Found {
-                        fingerprint,
-                        pairing: text(PAIRING) == Some("1"),
-                        addresses,
-                    };
-                    let old = self.found.insert(service.fullname.clone(), found.clone());
-                    if old != Some(found) {
-                        return;
-                    }
+async fn listen(
+    events: Receiver<ServiceEvent>,
+    own: Fingerprint,
+    everyone: watch::Sender<Vec<Found>>,
+) {
+    let mut known = HashMap::new();
+    while let Ok(event) = events.recv_async().await {
+        match event {
+            ServiceEvent::ServiceResolved(service) => {
+                let text = |key| service.get_property_val_str(key);
+                let Some(Ok(fingerprint)) = text(ID).map(str::parse) else {
+                    continue;
+                };
+                if fingerprint == own {
+                    continue;
                 }
-                Ok(ServiceEvent::ServiceRemoved(_, name)) => {
-                    if self.found.remove(&name).is_some() {
-                        return;
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => std::future::pending().await,
+                let mut addresses: Vec<_> = service
+                    .get_addresses_v4()
+                    .into_iter()
+                    .map(|ip| SocketAddrV4::new(ip, service.port))
+                    .collect();
+                addresses.sort();
+                let found = Found {
+                    fingerprint,
+                    pairing: text(PAIRING) == Some("1"),
+                    addresses,
+                };
+                known.insert(service.fullname.clone(), found);
             }
+            ServiceEvent::ServiceRemoved(_, name) => {
+                known.remove(&name);
+            }
+            _ => continue,
         }
+        let now: Vec<_> = known.values().cloned().collect();
+        everyone.send_if_modified(|old| {
+            let changed = now.len() != old.len() || !now.iter().all(|f| old.contains(f));
+            if changed {
+                *old = now;
+            }
+            changed
+        });
     }
-
-    pub fn found(&self) -> impl Iterator<Item = &Found> {
-        self.found.values()
-    }
+    // The search broke. Whoever waits for news keeps waiting.
+    everyone.closed().await;
 }
 
 impl Drop for Discovery {
     fn drop(&mut self) {
+        self.listener.abort();
         // Says goodbye to the network, so nobody tries a dead address.
         let _ = self.daemon.shutdown();
     }

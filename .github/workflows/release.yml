@@ -52,10 +52,12 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       name: ${{ needs.version.outputs.version }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
   # Separate job so only it can write to the repository.
   release:
-    needs: [test, build]
+    needs: [version, test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -70,9 +72,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: ${{ inputs.title || github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "$TAG" release/* \
+          cd release
+          windows="Borderust_${VERSION}_x64-setup.exe"
+          linux="Borderust_${VERSION}_linux-x86_64"
+          for file in "$windows" "$linux"; do
+            [ -f "$file.sig" ] || { echo "$file is not signed: secret TAURI_SIGNING_PRIVATE_KEY missing"; exit 1; }
+          done
+          # Running programs read this file from the latest release.
+          jq -n \
+            --arg version "$VERSION" \
+            --arg base "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --arg windows "$windows" --rawfile windows_sig "$windows.sig" \
+            --arg linux "$linux" --rawfile linux_sig "$linux.sig" \
+            '{version: $version, platforms: {
+              "windows-x86_64": {url: "\($base)/\($windows)", signature: $windows_sig},
+              "linux-x86_64": {url: "\($base)/\($linux)", signature: $linux_sig}
+            }}' > latest.json
+          gh release create "$TAG" "$windows" "$linux" latest.json \
             --title "$TITLE" \
-            --notes-file .github/release-notes.md \
+            --notes-file "$GITHUB_WORKSPACE/.github/release-notes.md" \
             --target "$GITHUB_SHA" \
             --latest

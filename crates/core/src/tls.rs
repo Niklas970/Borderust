@@ -18,16 +18,16 @@ use rustls::{
 use crate::identity::{Fingerprint, Identity};
 
 /// Whom to accept as a peer. Either way the peer must own its private key.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Trust {
-    Only(Fingerprint),
+    Only(Arc<[Fingerprint]>),
     /// For pairing, where the user compares a code afterwards.
     Anyone,
 }
 
 impl Trust {
     /// Keeps pairing and sharing apart, so they never talk past each other.
-    fn alpn(self) -> Vec<Vec<u8>> {
+    fn alpn(&self) -> Vec<Vec<u8>> {
         let name: &[u8] = match self {
             Self::Only(_) => b"borderust",
             Self::Anyone => b"borderust-pairing",
@@ -44,8 +44,8 @@ struct PeerVerifier {
 
 impl PeerVerifier {
     fn check(&self, cert: &CertificateDer<'_>) -> Result<(), Error> {
-        match self.trust {
-            Trust::Only(trusted) if Fingerprint::of(cert) != trusted => {
+        match &self.trust {
+            Trust::Only(trusted) if !trusted.contains(&Fingerprint::of(cert)) => {
                 Err(CertificateError::ApplicationVerificationFailure.into())
             }
             _ => Ok(()),
@@ -157,22 +157,24 @@ fn verifier(trust: Trust) -> (Arc<CryptoProvider>, Arc<PeerVerifier>) {
 }
 
 pub fn client_config(identity: &Identity, trust: Trust) -> Result<QuicClientConfig> {
+    let alpn = trust.alpn();
     let (provider, verifier) = verifier(trust);
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
-    config.alpn_protocols = trust.alpn();
+    config.alpn_protocols = alpn;
     Ok(config.try_into()?)
 }
 
 pub fn server_config(identity: &Identity, trust: Trust) -> Result<QuicServerConfig> {
+    let alpn = trust.alpn();
     let (provider, verifier) = verifier(trust);
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![identity.cert.clone()], identity.key.clone_key())?;
-    config.alpn_protocols = trust.alpn();
+    config.alpn_protocols = alpn;
     Ok(config.try_into()?)
 }

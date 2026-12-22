@@ -1,17 +1,23 @@
-//! Two computers with simulated mice, joined by a real encrypted link.
+//! Several computers with simulated mice, joined by real encrypted links.
 
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
+    sync::{Arc, Mutex, mpsc as blocking},
+    thread,
     time::Duration,
 };
 
 use borderust_core::{
+    clipboard::{Clipboard, Content, Request},
+    config::{Config, Peer},
     device::{CaptureEvent, DeviceCommand, Mouse},
+    engine::Place,
     identity::Identity,
-    link::{Link, Port},
-    protocol::{Button, Edge},
+    link::Port,
+    meeting::Arrival,
+    protocol::{Button, Edge, Key},
     screen::{Rect, Screen},
-    share::{self, Sharing},
+    share::{self, Event, LinkState, Overview, Tools},
     tls::Trust,
 };
 use tokio::{
@@ -20,150 +26,320 @@ use tokio::{
     time::timeout,
 };
 
-struct Computer {
-    mouse: UnboundedSender<CaptureEvent>,
-    commands: UnboundedReceiver<DeviceCommand>,
-    links: mpsc::Sender<Link>,
-    task: JoinHandle<anyhow::Result<()>>,
-    states: UnboundedReceiver<Sharing>,
-}
+type Shared = Arc<Mutex<Content>>;
 
-impl Computer {
-    fn start(edge: Edge) -> Self {
-        let monitor = Rect {
-            x: 0,
-            y: 0,
-            width: 1000,
-            height: 500,
-        };
-        let (events_in, events) = unbounded_channel();
-        let (commands_in, commands) = unbounded_channel();
-        let (links, links_out) = mpsc::channel(1);
-        let mouse = Mouse {
-            screen: Screen::new(vec![monitor]).unwrap(),
-            events,
-            commands: commands_in,
-        };
-        let (states_in, states) = unbounded_channel();
-        let watcher = move |state| {
-            let _ = states_in.send(state);
-        };
-        Self {
-            states,
-            mouse: events_in,
-            commands,
-            links,
-            task: tokio::spawn(share::run(mouse, edge, links_out, watcher)),
-        }
-    }
-
-    async fn next(&mut self) -> DeviceCommand {
-        timeout(Duration::from_secs(5), self.commands.recv())
-            .await
-            .expect("no command arrived")
-            .expect("sharing ended")
-    }
-
-    /// Crosses the edge, again and again until the link is up.
-    async fn cross(&mut self, other: &mut Self) -> DeviceCommand {
-        for _ in 0..50 {
-            let crossed = CaptureEvent::Crossed { position: 0.5 };
-            self.mouse.send(crossed).unwrap();
-            tokio::select! {
-                command = other.next() => return command,
-                command = self.next() => {
-                    assert_eq!(command, DeviceCommand::Release { at: None });
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+/// Stands in for the clipboard of the desktop.
+fn clipboard(content: &Shared) -> Clipboard {
+    let content = content.clone();
+    let (requests_in, requests) = blocking::channel();
+    let mark = |content: &Content| match content {
+        Content::Text(text) => text.len() as u64,
+        _ => 0,
+    };
+    thread::spawn(move || {
+        for request in requests {
+            match request {
+                Request::Read { known, reply, .. } => {
+                    let now = content.lock().unwrap().clone();
+                    let mark = mark(&now);
+                    let _ = reply.send((known != Some(mark)).then_some((mark, now)));
+                }
+                Request::Write {
+                    content: new,
+                    reply,
+                } => {
+                    let _ = reply.send(Some(mark(&new)));
+                    *content.lock().unwrap() = new;
                 }
             }
         }
-        panic!("the link never came up");
+    });
+    Clipboard(requests_in)
+}
+
+struct Computer {
+    port: Port,
+    config: Config,
+    mouse: UnboundedSender<CaptureEvent>,
+    commands: UnboundedReceiver<DeviceCommand>,
+    links: mpsc::Sender<Arrival>,
+    configs: UnboundedSender<Config>,
+    events: UnboundedReceiver<Event>,
+    clipboard: Shared,
+    task: JoinHandle<anyhow::Result<()>>,
+}
+
+fn screen() -> Screen {
+    let monitor = Rect {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 500,
+    };
+    Screen::new(vec![monitor]).unwrap()
+}
+
+impl Computer {
+    fn start(identity: &Identity, peers: &[(&Identity, Edge)]) -> Self {
+        let mut config = Config::default();
+        for (peer, edge) in peers {
+            config.add(Peer {
+                name: format!("{edge:?}"),
+                fingerprint: peer.fingerprint(),
+                edge: *edge,
+                address: "127.0.0.1:1".parse().unwrap(),
+                mac: None,
+            });
+        }
+        let trusted = peers.iter().map(|(peer, _)| peer.fingerprint()).collect();
+        let port = Port::open(0, identity, Trust::Only(trusted)).unwrap();
+        let (mouse, events) = unbounded_channel();
+        let (commands_in, commands) = unbounded_channel();
+        let (links, arrivals) = mpsc::channel(1);
+        let (configs, configs_out) = unbounded_channel();
+        let (events_in, events_out) = unbounded_channel();
+        let clipboard_content = Arc::new(Mutex::new(Content::Text(String::new())));
+        let device = Mouse {
+            screen: screen(),
+            events,
+            commands: commands_in,
+        };
+        let tools = Tools {
+            clipboard: Some(clipboard(&clipboard_content)),
+            locked: unbounded_channel().1,
+            folder: "unused".into(),
+        };
+        let watcher = move |event| {
+            let _ = events_in.send(event);
+        };
+        let task = share::run(
+            device,
+            tools,
+            config.clone(),
+            arrivals,
+            configs_out,
+            watcher,
+        );
+        Self {
+            port,
+            config,
+            mouse,
+            commands,
+            links,
+            configs,
+            events: events_out,
+            clipboard: clipboard_content,
+            task: tokio::spawn(task),
+        }
+    }
+
+    /// The next command, apart from settings.
+    async fn next(&mut self) -> DeviceCommand {
+        loop {
+            let command = timeout(Duration::from_secs(5), self.commands.recv());
+            match command.await.expect("no command").expect("sharing ended") {
+                DeviceCommand::Watch(_) => {}
+                command => return command,
+            }
+        }
+    }
+
+    async fn until(&mut self, what: impl Fn(&Overview) -> bool) -> Overview {
+        loop {
+            let event = timeout(Duration::from_secs(5), self.events.recv());
+            if let Event::Overview(overview) = event.await.expect("no news").unwrap()
+                && what(&overview)
+            {
+                return overview;
+            }
+        }
+    }
+
+    fn cross(&self, edge: Edge) {
+        let position = 0.5;
+        self.send(CaptureEvent::Crossed { edge, position });
+    }
+
+    fn send(&self, event: CaptureEvent) {
+        self.mouse.send(event).unwrap();
+    }
+
+    fn copy(&self, text: &str) {
+        *self.clipboard.lock().unwrap() = Content::Text(text.into());
+    }
+
+    async fn has(&self, text: &str) {
+        for _ in 0..250 {
+            if *self.clipboard.lock().unwrap() == Content::Text(text.into()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the clipboard never arrived");
     }
 }
 
-async fn join(a: &Computer, b: &Computer) -> (Port, Port) {
-    let (id_a, id_b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let port_a = Port::open(0, &id_a, Trust::Only(id_b.fingerprint())).unwrap();
-    let port_b = Port::open(0, &id_b, Trust::Only(id_a.fingerprint())).unwrap();
-    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port_a.number().unwrap());
-    let (accepted, connected) = tokio::join!(port_a.accept(), port_b.connect(addr));
-    a.links.send(accepted.unwrap()).await.unwrap();
-    b.links.send(connected.unwrap()).await.unwrap();
-    (port_a, port_b)
+/// Everyone in `overview` is connected and has shown its screens.
+fn complete(overview: &Overview) -> bool {
+    let ready = |c: &share::Computer| c.state == LinkState::Linked && !c.monitors.is_empty();
+    overview.computers.iter().all(ready)
+}
+
+async fn join(a: &Computer, b: &Computer) {
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, a.port.number().unwrap());
+    let (accepted, connected) = tokio::join!(a.port.accept(), b.port.connect(addr));
+    a.links
+        .send(Arrival::Link(accepted.unwrap()))
+        .await
+        .unwrap();
+    b.links
+        .send(Arrival::Link(connected.unwrap()))
+        .await
+        .unwrap();
+}
+
+fn identity() -> Identity {
+    Identity::generate().unwrap()
+}
+
+/// The first one has the second one on its right.
+async fn pair() -> (Computer, Computer) {
+    let (id_a, id_b) = (identity(), identity());
+    let mut a = Computer::start(&id_a, &[(&id_b, Edge::Right)]);
+    let mut b = Computer::start(&id_b, &[(&id_a, Edge::Left)]);
+    join(&a, &b).await;
+    a.until(complete).await;
+    b.until(complete).await;
+    (a, b)
 }
 
 #[tokio::test]
-async fn the_mouse_visits_and_returns() {
-    let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
-    let _ports = join(&a, &b).await;
-    assert!(matches!(a.cross(&mut b).await, DeviceCommand::MoveTo(_)));
+async fn mouse_and_keyboard_visit_and_return() {
+    let (mut a, mut b) = pair().await;
+    a.cross(Edge::Right);
+    assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+    a.until(|o| o.place == Place::Away(Edge::Right)).await;
+    b.until(|o| o.place == Place::Visited(Edge::Left)).await;
 
-    let click = |pressed| CaptureEvent::Button {
-        button: Button::Left,
-        pressed,
-    };
+    let (button, key) = (Button::Left, Key(30));
     for pressed in [true, false] {
-        a.mouse.send(click(pressed)).unwrap();
-        let expected = DeviceCommand::Button {
-            button: Button::Left,
-            pressed,
-        };
-        assert_eq!(b.next().await, expected);
+        a.send(CaptureEvent::Button { button, pressed });
+        assert_eq!(b.next().await, DeviceCommand::Button { button, pressed });
+        a.send(CaptureEvent::Key { key, pressed });
+        assert_eq!(b.next().await, DeviceCommand::Key { key, pressed });
     }
 
-    a.mouse
-        .send(CaptureEvent::Motion { dx: -50.0, dy: 0.0 })
-        .unwrap();
-    assert!(matches!(
-        a.next().await,
-        DeviceCommand::Release { at: Some(_) }
-    ));
+    a.send(CaptureEvent::Motion { dx: -50.0, dy: 0.0 });
+    let back = a.next().await;
+    assert!(matches!(back, DeviceCommand::Release { at: Some(_) }));
+    a.until(|o| o.place == Place::Home).await;
+}
+
+#[tokio::test]
+async fn the_clipboard_goes_along() {
+    let (a, mut b) = pair().await;
+    a.copy("von a");
+    a.cross(Edge::Right);
+    b.has("von a").await;
+
+    b.next().await;
+    b.copy("und zurück");
+    a.send(CaptureEvent::Motion { dx: -50.0, dy: 0.0 });
+    a.has("und zurück").await;
+}
+
+#[tokio::test]
+async fn the_clipboard_can_stay_at_home() {
+    let (mut a, mut b) = pair().await;
+    let mut config = a.config.clone();
+    config.settings.clipboard = false;
+    config.settings.speed = 3.0;
+    a.configs.send(config).unwrap();
+    // The change of speed shows that the settings have arrived.
+    a.commands.recv().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    a.copy("geheim");
+    a.cross(Edge::Right);
+    b.next().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    b.has("").await;
 }
 
 #[tokio::test]
 async fn a_dead_peer_gives_the_mouse_back() {
-    let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
-    let (_server, client) = join(&a, &b).await;
-    a.cross(&mut b).await;
-    client.close().await;
+    let (mut a, mut b) = pair().await;
+    a.cross(Edge::Right);
+    b.next().await;
+    b.port.close().await;
     assert_eq!(a.next().await, DeviceCommand::Release { at: None });
+    let overview = a.until(|o| !complete(o)).await;
+    assert_eq!(overview.computers[0].state, LinkState::Waiting);
 }
 
 #[tokio::test]
 async fn sharing_ends_without_a_mouse() {
-    let a = Computer::start(Edge::Right);
+    let id = identity();
+    let a = Computer::start(&id, &[]);
     drop(a.mouse);
     let result = timeout(Duration::from_secs(5), a.task).await;
     assert!(result.unwrap().unwrap().is_err());
 }
 
 #[tokio::test]
-async fn the_window_learns_where_the_mouse_is() {
-    let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
-    let _ports = join(&a, &b).await;
-    a.cross(&mut b).await;
-    for expected in [Sharing::Waiting, Sharing::Home, Sharing::Away] {
-        assert_eq!(a.states.recv().await, Some(expected));
-    }
-}
-
-#[tokio::test]
-async fn a_pause_releases_held_buttons() {
-    let (mut a, mut b) = (Computer::start(Edge::Right), Computer::start(Edge::Left));
-    let _ports = join(&a, &b).await;
-    a.cross(&mut b).await;
-    let button = Button::Left;
-    let press = CaptureEvent::Button {
-        button,
-        pressed: true,
-    };
-    a.mouse.send(press).unwrap();
+async fn a_pause_releases_what_is_held() {
+    let (a, mut b) = pair().await;
+    a.cross(Edge::Right);
+    b.next().await;
+    let (key, pressed) = (Key(29), true);
+    a.send(CaptureEvent::Key { key, pressed });
     b.next().await;
     drop(b.links);
     b.task.await.unwrap().unwrap();
-    let released = DeviceCommand::Button {
-        button,
-        pressed: false,
-    };
-    assert_eq!(b.commands.recv().await, Some(released));
+    let pressed = false;
+    assert_eq!(
+        b.commands.recv().await,
+        Some(DeviceCommand::Key { key, pressed })
+    );
+}
+
+#[tokio::test]
+async fn moving_a_screen_moves_it_on_both_sides() {
+    let (mut a, mut b) = pair().await;
+    let who = a.config.peers[0].fingerprint;
+    let mut config = a.config.clone();
+    config.arrange(who, Edge::Top);
+    a.configs.send(config).unwrap();
+    loop {
+        if let Some(Event::Arrange(_, edge)) = b.events.recv().await {
+            assert_eq!(edge, Edge::Bottom);
+            break;
+        }
+    }
+    a.until(|o| o.computers[0].edge == Edge::Top).await;
+    a.cross(Edge::Right);
+    assert_eq!(a.next().await, DeviceCommand::Release { at: None });
+    a.cross(Edge::Top);
+    assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+}
+
+#[tokio::test]
+async fn one_mouse_visits_two_computers() {
+    let (id_a, id_b, id_c) = (identity(), identity(), identity());
+    let sides = [(&id_b, Edge::Right), (&id_c, Edge::Left)];
+    let mut a = Computer::start(&id_a, &sides);
+    let mut b = Computer::start(&id_b, &[(&id_a, Edge::Left)]);
+    let mut c = Computer::start(&id_c, &[(&id_a, Edge::Right)]);
+    join(&a, &b).await;
+    join(&a, &c).await;
+    a.until(complete).await;
+    b.until(complete).await;
+    c.until(complete).await;
+
+    a.cross(Edge::Right);
+    assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+    a.send(CaptureEvent::Motion { dx: -50.0, dy: 0.0 });
+    a.next().await;
+    a.cross(Edge::Left);
+    assert!(matches!(c.next().await, DeviceCommand::MoveTo(_)));
+    a.until(|o| o.place == Place::Away(Edge::Left)).await;
 }

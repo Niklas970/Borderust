@@ -15,6 +15,7 @@ use crate::{
     identity::Fingerprint,
     link::Link,
     protocol::{Edge, Message},
+    tr,
 };
 
 /// The questions the user has to answer.
@@ -41,13 +42,23 @@ pub async fn pair(
         peer_nonce
     } else {
         let Message::PairCommit { hash } = link.receiver.receive().await? else {
-            bail!("{} ist nicht im Kopplungsmodus", link.peer_name);
+            let name = &link.peer_name;
+            bail!(
+                "{}",
+                tr!(
+                    "{name} ist nicht im Kopplungsmodus",
+                    "{name} is not ready for pairing"
+                )
+            );
         };
         link.sender.send(&Message::PairNonce { nonce }).await?;
         let peer_nonce = receive_nonce(&mut link).await?;
         ensure!(
             commitment(link.peer, &peer_nonce) == hash,
-            "Die Kopplung wurde manipuliert"
+            tr!(
+                "Die Kopplung wurde manipuliert",
+                "Somebody interfered with the pairing"
+            )
         );
         peer_nonce
     };
@@ -61,7 +72,10 @@ pub async fn pair(
     let answers = async {
         ensure!(
             ask.same_code(&name, &code).await?,
-            "Kopplung abgebrochen, weil die Codes verschieden sind"
+            tr!(
+                "Kopplung abgebrochen, weil die Codes verschieden sind",
+                "Pairing cancelled because the codes differ"
+            )
         );
         // One side is enough, the other follows from it.
         anyhow::Ok(if is_caller {
@@ -90,7 +104,7 @@ pub async fn pair(
                 }
                 message = &mut confirmation, if early.is_none() => {
                     if message.is_err() {
-                        bail!("{name} hat die Kopplung abgebrochen");
+                        bail!(tr!("{name} hat die Kopplung abgebrochen", "{name} cancelled the pairing"));
                     }
                     early = Some(message);
                 }
@@ -99,20 +113,24 @@ pub async fn pair(
     };
     let peer_edge = match early {
         Some(Ok(Message::PairConfirm { edge })) => edge,
-        _ => bail!("{name} hat die Kopplung abgebrochen"),
+        _ => bail!(tr!(
+            "{name} hat die Kopplung abgebrochen",
+            "{name} cancelled the pairing"
+        )),
     };
     let Some(edge) = own_edge.or(peer_edge.map(Edge::opposite)) else {
-        bail!("{name} hat keine Bildschirmseite genannt");
+        bail!("{name} named no side of the screen");
     };
     let peer = Peer {
         name,
         fingerprint: link.peer,
         edge,
         address: link.address,
+        mac: None,
     };
     // Closing right away could swallow our confirmation.
     link.sender.finish().await;
-    link.motion.close();
+    link.channel.close();
     Ok(peer)
 }
 

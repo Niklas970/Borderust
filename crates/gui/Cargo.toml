@@ -1,6 +1,6 @@
 [package]
 name = "borderust"
-description = "Eine Maus für Windows und Linux"
+description = "One mouse for Windows and Linux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,3 +20,9 @@ embed-resource = "3"
 
 [dev-dependencies]
 iced_test = "0.14"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "tokio"] }
+
+[target."cfg(windows)".dependencies]
+tray-icon = { version = "0.28", default-features = false }

@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    io::ErrorKind,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::Arc,
     time::Duration,
@@ -16,6 +17,7 @@ use crate::{
     identity::{Fingerprint, Identity},
     protocol::{self, MAX_MESSAGE_SIZE, Message, Motion, PROTOCOL_VERSION},
     tls::{self, Trust},
+    tr,
 };
 
 /// After this long without a sign of life the link counts as lost. Kept short
@@ -31,7 +33,10 @@ pub struct VersionMismatch;
 
 impl fmt::Display for VersionMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Auf beiden Rechnern muss dieselbe Version von Borderust laufen")
+        f.write_str(&tr!(
+            "Auf beiden Rechnern muss dieselbe Version von Borderust laufen",
+            "Both computers must run the same version of Borderust"
+        ))
     }
 }
 
@@ -45,7 +50,7 @@ pub struct Link {
     pub peer_name: String,
     pub sender: Sender,
     pub receiver: Receiver,
-    pub motion: MotionChannel,
+    pub channel: Channel,
 }
 
 #[derive(Debug)]
@@ -54,8 +59,9 @@ pub struct Sender(SendStream);
 #[derive(Debug)]
 pub struct Receiver(RecvStream);
 
+/// Everything that does not need the order of the [`Sender`].
 #[derive(Debug, Clone)]
-pub struct MotionChannel(Connection);
+pub struct Channel(pub(crate) Connection);
 
 impl Sender {
     pub async fn send(&mut self, message: &Message) -> Result<()> {
@@ -83,7 +89,7 @@ impl Receiver {
         let mut length = [0; 2];
         self.read(&mut length).await?;
         let length = usize::from(u16::from_be_bytes(length));
-        ensure!(length <= MAX_MESSAGE_SIZE, "Nachricht ist zu groß");
+        ensure!(length <= MAX_MESSAGE_SIZE, "message is too large");
         let mut body = vec![0; length];
         self.read(&mut body).await?;
         protocol::decode(&body)
@@ -97,16 +103,26 @@ impl Receiver {
     }
 }
 
-impl MotionChannel {
-    pub fn send(&self, motion: Motion) -> Result<()> {
+impl Channel {
+    pub fn send_motion(&self, motion: Motion) -> Result<()> {
         self.0
             .send_datagram(protocol::encode(&motion)?.into())
-            .context("Bewegung nicht gesendet")
+            .context("movement not sent")
     }
 
-    pub async fn receive(&self) -> Result<Motion> {
+    pub async fn receive_motion(&self) -> Result<Motion> {
         let bytes = self.0.read_datagram().await.context("Verbindung beendet")?;
         protocol::decode(&bytes)
+    }
+
+    /// Tells links to the same peer apart.
+    pub fn id(&self) -> usize {
+        self.0.stable_id()
+    }
+
+    /// How long a message takes there and back.
+    pub fn latency(&self) -> Duration {
+        self.0.rtt()
     }
 
     /// Resolves once the link is gone, for whatever reason.
@@ -125,12 +141,14 @@ fn transport() -> Result<Arc<TransportConfig>> {
         .max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_concurrent_bidi_streams(1u32.into())
-        .max_concurrent_uni_streams(0u32.into());
+        // For the clipboard.
+        .max_concurrent_uni_streams(2u32.into());
     Ok(Arc::new(config))
 }
 
 /// The network port of this computer. Accepts and opens links alike, so the
 /// peer can always call back at the address it sees.
+#[derive(Clone)]
 pub struct Port {
     endpoint: Endpoint,
     client: quinn::ClientConfig,
@@ -138,13 +156,28 @@ pub struct Port {
 
 impl Port {
     pub fn open(port: u16, identity: &Identity, trust: Trust) -> Result<Self> {
-        let mut server =
-            quinn::ServerConfig::with_crypto(Arc::new(tls::server_config(identity, trust)?));
+        let mut server = quinn::ServerConfig::with_crypto(Arc::new(tls::server_config(
+            identity,
+            trust.clone(),
+        )?));
         server.transport_config(transport()?);
         let mut client = quinn::ClientConfig::new(Arc::new(tls::client_config(identity, trust)?));
         client.transport_config(transport()?);
-        let endpoint = Endpoint::server(server, (Ipv4Addr::UNSPECIFIED, port).into())
-            .with_context(|| format!("Port {port} ist belegt. Läuft Borderust schon?"))?;
+        let endpoint =
+            Endpoint::server(server, (Ipv4Addr::UNSPECIFIED, port).into()).map_err(|error| {
+                let text = if error.kind() == ErrorKind::AddrInUse {
+                    tr!(
+                        "Port {port} ist belegt. Läuft Borderust schon?",
+                        "Port {port} is in use. Is Borderust already running?"
+                    )
+                } else {
+                    tr!(
+                        "Port {port} lässt sich nicht öffnen",
+                        "Cannot open port {port}"
+                    )
+                };
+                anyhow::Error::new(error).context(text)
+            })?;
         Ok(Self { endpoint, client })
     }
 
@@ -172,7 +205,12 @@ impl Port {
             .endpoint
             .connect_with(self.client.clone(), addr.into(), "borderust")?
             .await
-            .with_context(|| format!("{addr} nicht erreichbar oder nicht vertraut"))?;
+            .with_context(|| {
+                tr!(
+                    "{addr} nicht erreichbar oder nicht vertraut",
+                    "{addr} cannot be reached or is not trusted"
+                )
+            })?;
         within_hello_timeout(async {
             let (send, receive) = connection.open_bi().await?;
             greet(connection.clone(), send, receive).await
@@ -198,7 +236,7 @@ async fn accept(incoming: Incoming) -> Result<Link> {
 
 async fn within_hello_timeout(greeting: impl Future<Output = Result<Link>>) -> Result<Link> {
     match tokio::time::timeout(HELLO_TIMEOUT, greeting).await {
-        Ok(result) => result.context("Begrüßung fehlgeschlagen"),
+        Ok(result) => result.context("greeting failed"),
         Err(_) => bail!("Gegenstelle antwortet nicht"),
     }
 }
@@ -212,7 +250,7 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
         })
         .await?;
     let Message::Hello { version, name } = receiver.receive().await? else {
-        bail!("Gegenstelle hat sich nicht vorgestellt");
+        bail!("peer did not introduce itself");
     };
     if version != PROTOCOL_VERSION {
         return Err(VersionMismatch.into());
@@ -221,9 +259,9 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
         .peer_identity()
         .and_then(|identity| identity.downcast::<Vec<CertificateDer>>().ok())
         .and_then(|certs| certs.first().map(Fingerprint::of))
-        .context("Gegenstelle hat sich nicht ausgewiesen")?;
+        .context("peer did not identify itself")?;
     let SocketAddr::V4(address) = connection.remote_address() else {
-        bail!("IPv6 wird noch nicht unterstützt");
+        bail!("IPv6 is not supported yet");
     };
     Ok(Link {
         peer,
@@ -232,7 +270,7 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
         peer_name: name.chars().filter(|c| !c.is_control()).take(64).collect(),
         sender,
         receiver,
-        motion: MotionChannel(connection),
+        channel: Channel(connection),
     })
 }
 

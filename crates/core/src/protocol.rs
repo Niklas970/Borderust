@@ -9,14 +9,16 @@ use std::fmt;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::screen::Rect;
+
 /// Raised on every incompatible change to the types in this module.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
 pub const MAX_MESSAGE_SIZE: usize = 4096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Edge {
     Left,
     Right,
@@ -25,6 +27,8 @@ pub enum Edge {
 }
 
 impl Edge {
+    pub const ALL: [Self; 4] = [Self::Right, Self::Left, Self::Top, Self::Bottom];
+
     pub fn opposite(self) -> Self {
         match self {
             Self::Left => Self::Right,
@@ -44,7 +48,19 @@ pub enum Button {
     Forward,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// A Linux evdev key code. It names the physical key, so the receiver's own
+/// keyboard layout decides which character appears.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Key(pub u16);
+
+/// Written by hand so that no log can ever reveal what is typed.
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(_)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Message {
     /// Always the first message, in both directions.
     Hello {
@@ -64,12 +80,18 @@ pub enum Message {
     PairConfirm {
         edge: Option<Edge>,
     },
-    /// The pointer crosses into the receiver's screen at `edge`. `position` is the place
+    /// The sender's monitors, so the receiver can draw them.
+    Screens(Vec<Rect>),
+    /// The user moved a screen on the desk. The sender now stands at `edge`
+    /// of the receiver.
+    Arrange {
+        edge: Edge,
+    },
+    /// The pointer crosses into the receiver's screen. `position` is the place
     /// along the edge, from 0.0 (top or left) to 1.0. `turn` ties the
     /// following [`Motion`] datagrams to this visit.
     Enter {
         turn: u32,
-        edge: Edge,
         position: f32,
     },
     /// The visiting side ends the visit, or the visited side refuses it. Every
@@ -92,30 +114,12 @@ pub enum Message {
         x: i32,
         y: i32,
     },
-    /// `code` is a Linux evdev key code. It names the physical key, so the
-    /// receiver's own keyboard layout decides which character appears.
     Key {
-        code: u16,
+        key: Key,
         pressed: bool,
     },
-}
-
-/// Written by hand so that logging a message can never reveal what is typed.
-impl fmt::Debug for Message {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Hello { .. } => "Hello",
-            Self::PairCommit { .. } => "PairCommit",
-            Self::PairNonce { .. } => "PairNonce",
-            Self::PairConfirm { .. } => "PairConfirm",
-            Self::Enter { .. } => "Enter",
-            Self::Leave { .. } => "Leave",
-            Self::Return { .. } => "Return",
-            Self::Button { .. } => "Button",
-            Self::Scroll { .. } => "Scroll",
-            Self::Key { .. } => "Key",
-        })
-    }
+    /// The sender's screen was locked.
+    Lock,
 }
 
 /// Relative pointer movement in pixels.
@@ -128,14 +132,14 @@ pub struct Motion {
 }
 
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    let bytes = postcard::to_stdvec(value).context("Nachricht nicht kodierbar")?;
-    ensure!(bytes.len() <= MAX_MESSAGE_SIZE, "Nachricht ist zu groß");
+    let bytes = postcard::to_stdvec(value).context("cannot encode the message")?;
+    ensure!(bytes.len() <= MAX_MESSAGE_SIZE, "message is too large");
     Ok(bytes)
 }
 
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    let (value, rest) = postcard::take_from_bytes(bytes).context("Nachricht nicht lesbar")?;
-    ensure!(rest.is_empty(), "Nachricht enthält überzählige Daten");
+    let (value, rest) = postcard::take_from_bytes(bytes).context("cannot read the message")?;
+    ensure!(rest.is_empty(), "message has extra data");
     Ok(value)
 }
 
@@ -152,7 +156,6 @@ mod tests {
             },
             Message::Enter {
                 turn: 7,
-                edge: Edge::Left,
                 position: 0.25,
             },
             Message::Leave { turn: 7 },
@@ -162,9 +165,15 @@ mod tests {
             },
             Message::Scroll { x: 0, y: -120 },
             Message::Key {
-                code: 30,
+                key: Key(30),
                 pressed: false,
             },
+            Message::Screens(vec![Rect {
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }]),
             Message::PairNonce { nonce: [7; 32] },
         ];
         for message in messages {
@@ -194,9 +203,9 @@ mod tests {
     #[test]
     fn debug_output_hides_keys() {
         let key = Message::Key {
-            code: 30,
+            key: Key(30),
             pressed: true,
         };
-        assert_eq!(format!("{key:?}"), "Key");
+        assert!(!format!("{key:?}").contains("30"));
     }
 }

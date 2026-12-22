@@ -15,7 +15,9 @@ Nur die neueste Version aus den [Releases](https://github.com/Niklas970/Borderus
 ## Gut zu wissen
 
 - Jeder Rechner erzeugt beim ersten Start ein eigenes Schlüsselpaar. Der private Schlüssel verlässt den Rechner nie.
-- Der sechsstellige Code ist nur gleich, wenn niemand zwischen den Rechnern sitzt. Ein Angreifer hat pro Kopplung eine Chance von eins zu einer Million. Danach nimmt Borderust nur noch den gekoppelten Rechner an.
+- Der sechsstellige Code ist nur gleich, wenn niemand zwischen den Rechnern sitzt. Ein Angreifer hat pro Kopplung eine Chance von eins zu einer Million. Danach nimmt Borderust nur noch gekoppelte Rechner an.
 - Alles läuft verschlüsselt über QUIC mit TLS 1.3.
 - Im lokalen Netzwerk sichtbar sind der Rechnername und der Fingerabdruck des öffentlichen Schlüssels.
+- Ein gekoppelter Rechner darf Maus und Tastatur steuern und bekommt beim Wechsel die Zwischenablage. Kopple nur Rechner, denen du vertraust. Tastatur und Zwischenablage lassen sich in den Einstellungen abschalten.
+- Updates installiert das Programm nur mit gültiger Signatur.
 - Das Setup ist nicht mit einem Windows-Zertifikat signiert, deshalb warnt SmartScreen.

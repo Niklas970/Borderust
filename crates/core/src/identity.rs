@@ -48,14 +48,14 @@ impl FromStr for Fingerprint {
         let mut bytes = [0; 32];
         let mut parts = text.trim().split(':');
         for byte in &mut bytes {
-            let part = parts.next().context("Fingerabdruck ist zu kurz")?;
+            let part = parts.next().context("fingerprint is too short")?;
             ensure!(
                 part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()),
-                "Fingerabdruck enthält ungültige Zeichen"
+                "fingerprint contains invalid characters"
             );
             *byte = u8::from_str_radix(part, 16)?;
         }
-        ensure!(parts.next().is_none(), "Fingerabdruck ist zu lang");
+        ensure!(parts.next().is_none(), "fingerprint is too long");
         Ok(Self(bytes))
     }
 }
@@ -68,7 +68,7 @@ pub struct Identity {
 impl Identity {
     pub fn generate() -> Result<Self> {
         let pair = rcgen::generate_simple_self_signed(["borderust".to_owned()])
-            .context("Schlüsselpaar nicht erzeugbar")?;
+            .context("cannot create a key pair")?;
         Ok(Self {
             cert: pair.cert.der().clone(),
             key: PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der()).into(),
@@ -80,10 +80,10 @@ impl Identity {
         let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
         match (cert_path.exists(), key_path.exists()) {
             (true, true) => {
-                let key = fs::read(&key_path).context("Schlüssel nicht lesbar")?;
+                let key = fs::read(&key_path).context("cannot read the key")?;
                 Ok(Self {
                     cert: fs::read(&cert_path)
-                        .context("Zertifikat nicht lesbar")?
+                        .context("cannot read the certificate")?
                         .into(),
                     key: PrivatePkcs8KeyDer::from(key).into(),
                 })
@@ -91,7 +91,7 @@ impl Identity {
             (false, false) => {
                 let identity = Self::generate()?;
                 fs::create_dir_all(dir)
-                    .with_context(|| format!("Ordner {} nicht anlegbar", dir.display()))?;
+                    .with_context(|| format!("cannot create the folder {}", dir.display()))?;
                 write_new(&key_path, identity.key.secret_der())?;
                 write_new(&cert_path, &identity.cert)?;
                 Ok(identity)
@@ -120,7 +120,7 @@ fn write_new(path: &Path, content: &[u8]) -> Result<()> {
     options
         .open(path)
         .and_then(|mut file| file.write_all(content))
-        .with_context(|| format!("{} nicht schreibbar", path.display()))
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(test)]

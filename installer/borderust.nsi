@@ -2,10 +2,13 @@
 ;   makensis -DVERSION=0.1.0 -DEXE=borderust.exe -DOUTFILE=Borderust_0.1.0_x64-setup.exe installer/borderust.nsi
 ; VERSION may have a fourth part (test builds). Per user (no administrator
 ; rights), follows the Windows display language (English or German). `/S`
-; installs silently.
+; installs silently, `/UPDATE` starts Borderust afterwards. An update from
+; inside the program passes both.
 
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !ifndef VERSION
   !error "pass -DVERSION=x.y.z"
@@ -89,10 +92,21 @@ Section "Borderust" SecMain
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
 SectionEnd
 
+Function .onInstSuccess
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\borderust.exe"'
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
   !insertmacro StopBorderust
   Delete "$SMPROGRAMS\${APP}.lnk"
   DeleteRegKey HKCU "${UNINSTKEY}"
+  ; Written by the setting "Start when signing in".
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP}"
   DeleteRegKey HKCU "Software\${APP}"
   Delete "$INSTDIR\borderust.exe"
   Delete "$INSTDIR\uninstall.exe"
