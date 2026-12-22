@@ -39,11 +39,23 @@ struct Options {
     port: u16,
 }
 
+/// Where programs of the user keep their settings.
+fn settings_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        let path = PathBuf::from(std::env::var_os(name)?);
+        path.is_absolute().then_some(path)
+    };
+    if cfg!(windows) {
+        return absolute("APPDATA");
+    }
+    absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))
+}
+
 fn main() -> Result<()> {
     let options = Options::parse();
     let dir = match options.config_dir {
         Some(dir) => dir,
-        None => dirs::config_dir()
+        None => settings_dir()
             .context("Kein Konfigurationsordner gefunden, bitte --config-dir angeben")?
             .join("borderust"),
     };
