@@ -1,10 +1,9 @@
-## What's new in 0.1.1
+## What's new in 0.1.2
 
-- **Fixed: waiting forever for KDE.** After pausing, adding or removing a computer, Borderust stayed at "One moment …" until it was restarted.
-- **Own title bar** in the chosen look, on Windows and Linux.
-- **Icon** in the task bar and the start menu of KDE.
-- **Runs on older Linux systems**, from glibc 2.39 on (Ubuntu 24.04, Debian 13).
-- **Own key for updates.** Version 0.1.0 cannot update itself, so please install 0.1.1 by hand once.
+- **Fixed: the old version came back on Linux.** The setup now stops every running copy of Borderust, also one started from the download folder. Before, the new version only showed the window of the old one.
+- **Start at sign-in** on Linux now always starts the version you used last.
+
+**Update:** from 0.1.1 on, right in the settings of Borderust. Version 0.1.0 cannot update itself, so please install by hand once.
 
 ## Installation
 
@@ -19,13 +18,12 @@ Both computers need the same version. A guide is in the [README](https://github.
 <details>
 <summary><b>Deutsch</b> (zum Aufklappen)</summary>
 
-## Neu in 0.1.1
+## Neu in 0.1.2
 
-- **Behoben: endloses Warten auf KDE.** Nach Pausieren, Hinzufügen oder Entfernen blieb Borderust bis zum Neustart bei „Einen Moment …“ stehen.
-- **Eigene Fensterleiste** im gewählten Design, unter Windows und Linux.
-- **Symbol** in Taskleiste und Startmenü von KDE.
-- **Läuft auf älteren Linux-Systemen**, ab glibc 2.39 (Ubuntu 24.04, Debian 13).
-- **Eigener Schlüssel für Updates.** Version 0.1.0 kann sich nicht selbst aktualisieren, installiere 0.1.1 bitte einmal von Hand.
+- **Behoben: Unter Linux kam die alte Version wieder.** Das Setup beendet jetzt jede laufende Kopie von Borderust, auch eine aus dem Download-Ordner. Bisher zeigte die neue Version nur das Fenster der alten.
+- **Autostart** unter Linux startet jetzt immer die zuletzt benutzte Version.
+
+**Update:** ab 0.1.1 direkt in den Einstellungen von Borderust. Version 0.1.0 kann sich nicht selbst aktualisieren, installiere bitte einmal von Hand.
 
 ## Installation (DE)
 

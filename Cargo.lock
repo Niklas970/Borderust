@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "borderust"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "borderust-core",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "borderust-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arboard",
