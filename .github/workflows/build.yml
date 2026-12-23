@@ -57,7 +57,9 @@ jobs:
           if-no-files-found: error
 
   linux:
-    runs-on: ubuntu-latest
+    # The program needs at least the glibc of this system. Debian 13 has 2.41,
+    # Ubuntu 24.04 has 2.39, ubuntu-latest is too new.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
