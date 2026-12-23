@@ -49,6 +49,7 @@ jobs:
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx --yes @tauri-apps/cli@2.12.4 signer sign "Borderust_${BORDERUST_BUILD_NAME}_x64-setup.exe"
+            .github/check-key.sh "Borderust_${BORDERUST_BUILD_NAME}_x64-setup.exe.sig"
           fi
       - uses: actions/upload-artifact@v7
         with:
@@ -81,6 +82,7 @@ jobs:
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx --yes @tauri-apps/cli@2.12.4 signer sign "Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64"
+            .github/check-key.sh "Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64.sig"
           fi
       - uses: actions/upload-artifact@v7
         with:

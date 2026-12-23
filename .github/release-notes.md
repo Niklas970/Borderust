@@ -1,13 +1,10 @@
-## What's new in 0.1.0
+## What's new in 0.1.1
 
-First version. It has been tested mostly with simulated computers, so please report what does not work on yours.
-
-- **One mouse and one keyboard for Windows and Linux.** Push the mouse over the edge of the screen and it controls the other computer. Up to four of them, one on each side.
-- **Shared clipboard** for texts, pictures and files.
-- **Pairing by code.** Both computers find each other, show the same six digits and remember each other.
-- **Encrypted** with keys that never leave your computers.
-- **Settings** for speed, delay at the edge, keyboard shortcut, look and language.
-- **Tray, start when signing in and updates** from inside the program.
+- **Fixed: waiting forever for KDE.** After pausing, adding or removing a computer, Borderust stayed at "One moment …" until it was restarted.
+- **Own title bar** in the chosen look, on Windows and Linux.
+- **Icon** in the task bar and the start menu of KDE.
+- **Runs on older Linux systems**, from glibc 2.39 on (Ubuntu 24.04, Debian 13).
+- **Own key for updates.** Version 0.1.0 cannot update itself, so please install 0.1.1 by hand once.
 
 ## Installation
 
@@ -22,16 +19,13 @@ Both computers need the same version. A guide is in the [README](https://github.
 <details>
 <summary><b>Deutsch</b> (zum Aufklappen)</summary>
 
-## Neu in 0.1.0
+## Neu in 0.1.1
 
-Erste Version. Sie ist bisher vor allem mit simulierten Rechnern getestet, also melde bitte, was bei dir nicht geht.
-
-- **Eine Maus und eine Tastatur für Windows und Linux.** Schieb die Maus über den Bildschirmrand, und sie steuert den anderen Rechner. Bis zu vier, einer an jeder Seite.
-- **Gemeinsame Zwischenablage** für Texte, Bilder und Dateien.
-- **Kopplung per Code.** Beide Rechner finden sich, zeigen dieselben sechs Ziffern und merken sich.
-- **Verschlüsselt** mit Schlüsseln, die deine Rechner nie verlassen.
-- **Einstellungen** für Tempo, Wartezeit am Rand, Tastenkürzel, Design und Sprache.
-- **Tray, Start beim Anmelden und Updates** direkt im Programm.
+- **Behoben: endloses Warten auf KDE.** Nach Pausieren, Hinzufügen oder Entfernen blieb Borderust bis zum Neustart bei „Einen Moment …“ stehen.
+- **Eigene Fensterleiste** im gewählten Design, unter Windows und Linux.
+- **Symbol** in Taskleiste und Startmenü von KDE.
+- **Läuft auf älteren Linux-Systemen**, ab glibc 2.39 (Ubuntu 24.04, Debian 13).
+- **Eigener Schlüssel für Updates.** Version 0.1.0 kann sich nicht selbst aktualisieren, installiere 0.1.1 bitte einmal von Hand.
 
 ## Installation (DE)
 

@@ -25,8 +25,8 @@ const REGISTRY: &str = "https://ghcr.io/v2/niklas970/borderust-test";
 const TOKEN: &str =
     "https://ghcr.io/token?service=ghcr.io&scope=repository:niklas970/borderust-test:pull";
 const MANIFEST_TYPE: &str = "Accept: application/vnd.oci.image.manifest.v1+json";
-/// The same key signs Faderust. The signed file name tells them apart.
-const PUBLIC_KEY: &str = "RWRqk6Yf7CC/hpU+nQo9Q1pZQst52OU7/MnXMkxicm8TauMoOJBSCtGm";
+/// Its private half is the secret `TAURI_SIGNING_PRIVATE_KEY` of the repository.
+const PUBLIC_KEY: &str = "RWS3UFYNQF1zHWixKkU25F5dN7I2T/QgklvF33GeDdkr94n0zlKAF5Pt";
 const PLATFORM: &str = if cfg!(windows) {
     "windows-x86_64"
 } else {
