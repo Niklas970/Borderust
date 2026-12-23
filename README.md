@@ -129,7 +129,7 @@ BORDERUST_PICTURES=/tmp/pictures cargo test -p borderust pictures -- --ignored
 - **Release:** `0.1.0`, `0.1.1` and so on. Raise the version in `Cargo.toml`, rewrite `.github/release-notes.md`, then run the "Release" workflow.
 - **Test version:** `0.1.0.1`, `0.1.0.2` and so on, counted from the latest release. The "Test build" workflow builds them for every pull request and for `main`. The files are attached to the run under "Artifacts". Once the repository is public, they also go to the package `borderust-test`, and programs with **Offer test versions** turned on find them there.
 
-Updates are signed. The workflows need the secret `TAURI_SIGNING_PRIVATE_KEY`, the same key as for Faderust.
+Updates are signed. The workflows need the secret `TAURI_SIGNING_PRIVATE_KEY`. It belongs to `PUBLIC_KEY` in `crates/core/src/update.rs`.
 
 ## License
 
