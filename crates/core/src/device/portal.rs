@@ -24,6 +24,7 @@ use ashpd::desktop::{
     },
     remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions},
 };
+use ashpd::zbus;
 use futures_util::StreamExt;
 use reis::{
     ei::{self, button::ButtonState, handshake::ContextType, keyboard::KeyState},
@@ -68,7 +69,7 @@ const BUTTONS: [(u32, Button); 5] = [
 const SCROLL_UNITS_PER_PIXEL: f32 = 120.0 / 15.0;
 
 pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
-    let (ready_in, ready) = oneshot::channel();
+    let (mut ready_in, ready) = oneshot::channel();
     let dir = dir.to_owned();
     // The libei types must stay on one thread, so they get their own.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -79,16 +80,25 @@ pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
         .spawn(move || {
             runtime.block_on(async {
                 let opened = async {
+                    // The connection of ashpd itself would die with the first
+                    // of these threads, and every later question with it.
+                    let bus = zbus::Connection::session().await?;
                     // Must come before every other call to a portal. Without it
                     // only the switch key is missing.
                     if desktop_entry::exists() {
-                        let _ = ashpd::register_host_app(desktop_entry::ID.try_into()?).await;
+                        let id = desktop_entry::ID.try_into()?;
+                        let _ = ashpd::register_host_app_with_connection(bus.clone(), id).await;
                     }
-                    let capture = Capture::open(watch, &dir).await?;
-                    let control = Control::open(&dir).await?;
-                    anyhow::Ok((capture, control))
+                    let capture = Capture::open(&bus, watch, &dir).await?;
+                    let control = Control::open(&bus, &dir).await?;
+                    anyhow::Ok((bus, capture, control))
                 };
-                let (mut capture, mut control) = match opened.await {
+                let opened = tokio::select! {
+                    opened = opened => opened,
+                    // Nobody waits any more. This also closes the questions.
+                    () = ready_in.closed() => return,
+                };
+                let (bus, mut capture, mut control) = match opened {
                     Ok(opened) => opened,
                     Err(error) => {
                         let _ = ready_in.send(Err(error));
@@ -102,7 +112,9 @@ pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
                     events,
                     commands,
                 }));
-                if let Err(error) = run(&mut capture, &mut control, events_in, commands_out).await {
+                if let Err(error) =
+                    run(bus, &mut capture, &mut control, events_in, commands_out).await
+                {
                     eprintln!("{error:#}");
                 }
                 // The desktop keeps the sessions until they are closed.
@@ -114,6 +126,7 @@ pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
 }
 
 async fn run(
+    bus: zbus::Connection,
     capture: &mut Capture,
     control: &mut Control,
     events: UnboundedSender<CaptureEvent>,
@@ -127,7 +140,7 @@ async fn run(
     let mut zones_changed = pin!(portal.receive_zones_changed().await?);
     capture.enable().await?;
     let (switch_in, mut switch) = unbounded_channel();
-    let mut shortcut = Shortcut::start(capture.watch.switch_key, &switch_in);
+    let mut shortcut = Shortcut::start(&bus, capture.watch.switch_key, &switch_in);
 
     loop {
         let pushed_until = capture.pushing.as_ref().map(|push| push.until);
@@ -208,7 +221,7 @@ async fn run(
                 Some(DeviceCommand::Watch(watch)) => {
                     if watch.switch_key != capture.watch.switch_key {
                         shortcut.abort();
-                        shortcut = Shortcut::start(watch.switch_key, &switch_in);
+                        shortcut = Shortcut::start(&bus, watch.switch_key, &switch_in);
                     }
                     let moved = watch.edges != capture.watch.edges;
                     capture.watch = watch;
@@ -245,24 +258,32 @@ struct Shortcut;
 
 impl Shortcut {
     /// Reports every use until the task is aborted.
-    fn start(key: SwitchKey, used: &UnboundedSender<()>) -> tokio::task::JoinHandle<()> {
-        let used = used.clone();
+    fn start(
+        bus: &zbus::Connection,
+        key: SwitchKey,
+        used: &UnboundedSender<()>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (bus, used) = (bus.clone(), used.clone());
         tokio::spawn(async move {
             // Without the portal, or if the user declines, the edge still works.
-            if let Err(error) = Self::listen(key, used).await {
+            if let Err(error) = Self::listen(bus, key, used).await {
                 eprintln!("{error:#}");
             }
         })
     }
 
-    async fn listen(key: SwitchKey, used: UnboundedSender<()>) -> Result<()> {
+    async fn listen(
+        bus: zbus::Connection,
+        key: SwitchKey,
+        used: UnboundedSender<()>,
+    ) -> Result<()> {
         let trigger = match key {
             SwitchKey::Off => return Ok(()),
             SwitchKey::SuperShiftSpace => "LOGO+SHIFT+space",
             SwitchKey::CtrlAltSpace => "CTRL+ALT+space",
             SwitchKey::ScrollLock => "Scroll_Lock",
         };
-        let portal = GlobalShortcuts::new().await?;
+        let portal = GlobalShortcuts::with_connection(bus).await?;
         let mut activated = pin!(portal.receive_activated().await?);
         let session = portal.create_session(Default::default()).await?;
         let description = tr!("Maus zum anderen Rechner", "Mouse to the other computer");
@@ -297,11 +318,13 @@ struct Capture {
 }
 
 impl Capture {
-    async fn open(watch: Watch, dir: &Path) -> Result<Self> {
-        let portal = InputCapture::new().await.context(tr!(
-            "Der Desktop bietet das InputCapture-Portal nicht an",
-            "The desktop does not offer the InputCapture portal"
-        ))?;
+    async fn open(bus: &zbus::Connection, watch: Watch, dir: &Path) -> Result<Self> {
+        let portal = InputCapture::with_connection(bus.clone())
+            .await
+            .context(tr!(
+                "Der Desktop bietet das InputCapture-Portal nicht an",
+                "The desktop does not offer the InputCapture portal"
+            ))?;
         let session = Self::start(&portal, Token::new(dir, CAPTURE_TOKEN))
             .await
             .context(tr!(
@@ -563,11 +586,13 @@ struct Control {
 }
 
 impl Control {
-    async fn open(dir: &Path) -> Result<Self> {
-        let portal = RemoteDesktop::new().await.context(tr!(
-            "Der Desktop bietet das RemoteDesktop-Portal nicht an",
-            "The desktop does not offer the RemoteDesktop portal"
-        ))?;
+    async fn open(bus: &zbus::Connection, dir: &Path) -> Result<Self> {
+        let portal = RemoteDesktop::with_connection(bus.clone())
+            .await
+            .context(tr!(
+                "Der Desktop bietet das RemoteDesktop-Portal nicht an",
+                "The desktop does not offer the RemoteDesktop portal"
+            ))?;
         let token = Token::new(dir, CONTROL_TOKEN);
         let session = portal.create_session(Default::default()).await?;
         let options = SelectDevicesOptions::default()

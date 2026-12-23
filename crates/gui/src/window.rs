@@ -19,13 +19,13 @@ use borderust_core::{
 };
 use iced::{
     Alignment, Element, Font, Length, Task,
-    widget::{Column, button, column, container, row, scrollable, space, text, text_input},
+    widget::{Column, button, column, container, image, row, scrollable, space, text, text_input},
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     desk::Desk,
-    settings,
+    frame, settings,
     style::{self, BOLD},
 };
 
@@ -45,6 +45,8 @@ pub struct Window {
     commands: UnboundedSender<Command>,
     /// For downloaded updates.
     downloads: PathBuf,
+    logo: image::Handle,
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +83,7 @@ pub enum Message {
     /// Whether nobody asked for it, and the answer.
     Checked(bool, Result<Option<Update>, String>),
     Install(Update),
+    Frame(frame::Action),
     Prepared(Result<Next, String>),
 }
 
@@ -98,6 +101,8 @@ impl Window {
             bad_address: false,
             commands,
             downloads,
+            logo: frame::logo(),
+            maximized: false,
         }
     }
 
@@ -157,8 +162,8 @@ impl Window {
                 });
             }
             Message::Prepared(Err(error)) => self.updates = Updates::Failed(error),
-            // Ends the program, so the window never sees it.
-            Message::Prepared(Ok(_)) => {}
+            // The program takes care of these.
+            Message::Prepared(Ok(_)) | Message::Frame(_) => {}
         }
         Task::none()
     }
@@ -197,22 +202,19 @@ impl Window {
             Page::Settings => (tr!("Fertig", "Done"), Page::Main),
             Page::Check => (tr!("Zurück", "Back"), Page::Settings),
         };
-        let header = row![
-            text("BORDERUST").size(14).font(BOLD),
-            text(format!("v{}", crate::VERSION))
-                .size(12)
-                .color(style::colors().muted),
-            space::horizontal(),
-            small_button(label, Message::Page(target)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+        let choice = small_button(label, Message::Page(target)).into();
+        let bar = frame::title_bar(&self.logo, choice, self.maximized);
         let content = match self.page {
             Page::Main => self.content(),
             Page::Settings => settings::view(self),
             Page::Check => self.check_page(),
         };
-        column![header, content].spacing(18).padding(20).into()
+        let content = container(content)
+            .padding(20)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::background(style::colors().background));
+        frame::around(column![bar, content].into(), self.maximized)
     }
 
     fn content(&self) -> Element<'_, Message> {
@@ -241,7 +243,12 @@ impl Window {
                         "Confirm the questions of KDE, if there are any."
                     )
                 },
-                vec![],
+                if cfg!(windows) {
+                    vec![]
+                } else {
+                    let again = tr!("Noch einmal fragen", "Ask again");
+                    vec![side_button(again, Command::Start)]
+                },
             ),
             Status::Sharing(overview) => self.sharing(overview),
             Status::Paused => page(
