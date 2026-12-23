@@ -92,6 +92,7 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     if !cfg!(debug_assertions)
         && let Err(error) = borderust_core::desktop_entry::install()
+            .and_then(|()| borderust_core::autostart::refresh())
     {
         eprintln!("{error:#}");
     }
