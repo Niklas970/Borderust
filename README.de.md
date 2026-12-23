@@ -58,14 +58,13 @@
 
 **Windows:** `Borderust_*_x64-setup.exe` aus den [Releases](https://github.com/Niklas970/Borderust/releases/latest) herunterladen und starten. Das Setup braucht keine Admin-Rechte. Es ist nicht signiert, deshalb warnt SmartScreen: „Weitere Informationen“ → „Trotzdem ausführen“. Fragt Windows beim ersten Start nach der Firewall, den Zugriff erlauben.
 
-**Linux:** `Borderust_*_linux-x86_64` herunterladen, an einen festen Platz legen und starten:
+**Linux:** `Borderust_*_linux-x86_64-setup.run` aus den [Releases](https://github.com/Niklas970/Borderust/releases/latest) herunterladen und starten:
 
 ```sh
-install -D Borderust_*_linux-x86_64 ~/.local/bin/borderust
-~/.local/bin/borderust
+sh Borderust_*_linux-x86_64-setup.run
 ```
 
-Beim ersten Start trägt es sich selbst ins Startmenü ein.
+Das Setup braucht kein Root, installiert nach `~/.local/bin` und trägt Borderust ins Startmenü ein. `~/.local/bin/borderust-uninstall` entfernt es wieder.
 
 Voraussetzung: Windows 10 oder 11 und Linux mit KDE Plasma ab 6.1 unter Wayland. Beide Rechner brauchen dieselbe Version und dasselbe Netzwerk.
 
@@ -110,7 +109,7 @@ Rust für Kern und Oberfläche ([iced](https://iced.rs)).
 |---|---|
 | `crates/core` | Suche, Kopplung, verschlüsselte Verbindung, Übergabe, Zwischenablage, Updates, Zugriff auf Maus und Tastatur |
 | `crates/gui` | Das Programm `borderust`: Fenster, Einstellungen, Tray |
-| `installer` | Windows-Setup |
+| `installer` | Setups für Windows und Linux |
 
 ```sh
 cargo test

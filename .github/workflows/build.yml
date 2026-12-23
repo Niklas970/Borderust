@@ -1,6 +1,7 @@
 name: Build
 
-# Builds the Windows setup and the Linux program. Used by "Test build" and
+# Builds the setups for Windows and Linux and the Linux program itself, which
+# updates from inside the program use. Used by "Test build" and
 # "Release", so both ship exactly the same thing.
 on:
   workflow_call:
@@ -63,6 +64,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release -p borderust
       - run: cp target/release/borderust "Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64"
+      - name: Build setup
+        run: |
+          setup="Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64-setup.run"
+          installer/build-linux-setup.sh "$BORDERUST_BUILD_NAME" target/release/borderust "$setup"
+          HOME="$RUNNER_TEMP" "./$setup" --no-start
+          cmp target/release/borderust "$RUNNER_TEMP/.local/bin/borderust"
       # The program only installs updates with this signature. Pull requests
       # from forks do not get the key; their files stay unsigned.
       - name: Sign
