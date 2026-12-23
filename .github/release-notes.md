@@ -1,7 +1,6 @@
-## What's new in 0.1.2
+## What's new in 0.1.3
 
-- **Fixed: the old version came back on Linux.** The setup now stops every running copy of Borderust, also one started from the download folder. Before, the new version only showed the window of the old one.
-- **Start at sign-in** on Linux now always starts the version you used last.
+- **Fixed: opening a new version on Linux showed the old one.** If another version of Borderust is still running, the new one now ends it and takes over. This also works without the setup.
 
 **Update:** from 0.1.1 on, right in the settings of Borderust. Version 0.1.0 cannot update itself, so please install by hand once.
 
@@ -18,10 +17,9 @@ Both computers need the same version. A guide is in the [README](https://github.
 <details>
 <summary><b>Deutsch</b> (zum Aufklappen)</summary>
 
-## Neu in 0.1.2
+## Neu in 0.1.3
 
-- **Behoben: Unter Linux kam die alte Version wieder.** Das Setup beendet jetzt jede laufende Kopie von Borderust, auch eine aus dem Download-Ordner. Bisher zeigte die neue Version nur das Fenster der alten.
-- **Autostart** unter Linux startet jetzt immer die zuletzt benutzte Version.
+- **Behoben: Beim Öffnen einer neuen Version kam unter Linux die alte.** Läuft noch eine andere Version von Borderust, beendet die neue sie jetzt und übernimmt. Das klappt auch ohne Setup.
 
 **Update:** ab 0.1.1 direkt in den Einstellungen von Borderust. Version 0.1.0 kann sich nicht selbst aktualisieren, installiere bitte einmal von Hand.
 
