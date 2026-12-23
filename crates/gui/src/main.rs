@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desk;
+mod frame;
 mod settings;
 mod shell;
 mod style;
@@ -119,6 +120,7 @@ fn main() -> Result<()> {
             let app = App {
                 window: Window::new(commands.clone(), cache.join("update")),
                 open: None,
+                hold: frame::Hold::default(),
                 tray: Tray::new(wishes.clone(), options.hidden),
                 next: next.clone(),
             };
@@ -131,13 +133,7 @@ fn main() -> Result<()> {
     let result = iced::daemon(boot, App::update, App::view)
         .title("Borderust")
         .theme(|_: &App, _: Id| style::theme())
-        .subscription(|_: &App| closed_windows())
-        .settings(iced::Settings {
-            // Wayland finds the matching desktop entry by this name.
-            #[cfg(target_os = "linux")]
-            id: Some(borderust_core::desktop_entry::ID.into()),
-            ..iced::Settings::default()
-        })
+        .subscription(|_: &App| window_events())
         .run();
 
     // Gives the mouse back and tells the peers before the program ends.
@@ -161,14 +157,18 @@ fn wait_for(session: &JoinHandle<()>) {
     }
 }
 
-fn closed_windows() -> Subscription<Event> {
-    iced::window::close_events().map(Event::Closed)
+fn window_events() -> Subscription<Event> {
+    Subscription::batch([
+        iced::window::close_events().map(Event::Closed),
+        iced::window::resize_events().map(|(id, _)| Event::Resized(id)),
+    ])
 }
 
 /// The window comes and goes, the program stays.
 struct App {
     window: Window,
     open: Option<Id>,
+    hold: frame::Hold,
     /// Missing on desktops without a tray. Then closing the window ends the
     /// program.
     tray: Option<Tray>,
@@ -181,6 +181,8 @@ enum Event {
     Window(Message),
     Wish(Wish),
     Closed(Id),
+    Resized(Id),
+    Maximized(bool),
     Opened,
 }
 
@@ -220,6 +222,14 @@ impl App {
         let (id, task) = iced::window::open(iced::window::Settings {
             size: WINDOW_SIZE,
             min_size: Some(SMALLEST_WINDOW),
+            // The window draws its own title bar.
+            decorations: false,
+            // Wayland finds the picture in the desktop entry of this name.
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: borderust_core::desktop_entry::ID.into(),
+                ..Default::default()
+            },
             icon: icon::from_rgba(ICON.to_vec(), ICON_SIZE, ICON_SIZE).ok(),
             ..iced::window::Settings::default()
         });
@@ -231,6 +241,24 @@ impl App {
     fn update(&mut self, event: Event) -> Task<Event> {
         match event {
             Event::Opened => Task::none(),
+            Event::Resized(id) => iced::window::is_maximized(id).map(Event::Maximized),
+            Event::Maximized(maximized) => {
+                self.window.maximized = maximized;
+                Task::none()
+            }
+            Event::Window(Message::Frame(action)) => self.open.map_or_else(Task::none, |id| {
+                use frame::Action;
+                if self.hold.update(action) {
+                    return iced::window::drag(id);
+                }
+                match action {
+                    Action::Press | Action::Move(_) | Action::LetGo => Task::none(),
+                    Action::Resize(direction) => iced::window::drag_resize(id, direction),
+                    Action::Minimize => iced::window::minimize(id, true),
+                    Action::Maximize => iced::window::toggle_maximize(id),
+                    Action::Close => iced::window::close(id),
+                }
+            }),
             Event::Wish(Wish::Show) => self.show(),
             Event::Wish(Wish::Quit) => iced::exit(),
             Event::Wish(Wish::Update) => self.window.look_for_update(true).map(Event::Window),
