@@ -1,0 +1,87 @@
+name: Build
+
+# Builds the setups for Windows and Linux and the Linux program itself, which
+# updates from inside the program use. Used by "Test build" and
+# "Release", so both ship exactly the same thing.
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Version to show, e.g. 0.1.0 or 0.1.0.3 for a test build
+        required: true
+        type: string
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BORDERUST_BUILD_NAME: ${{ inputs.name }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p borderust
+      - name: Build setup
+        run: |
+          choco install nsis -y --no-progress
+          "/c/Program Files (x86)/NSIS/makensis.exe" -V2 \
+            "-DVERSION=$BORDERUST_BUILD_NAME" \
+            "-DEXE=$(cygpath -aw target/release/borderust.exe)" \
+            "-DOUTFILE=$(cygpath -w "$PWD/Borderust_${BORDERUST_BUILD_NAME}_x64-setup.exe")" \
+            installer/borderust.nsi
+      # The program only installs updates with this signature. Pull requests
+      # from forks do not get the key; their files stay unsigned.
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx --yes @tauri-apps/cli@2.12.4 signer sign "Borderust_${BORDERUST_BUILD_NAME}_x64-setup.exe"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: borderust-windows
+          path: Borderust_*
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p borderust
+      - run: cp target/release/borderust "Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64"
+      - name: Build setup
+        run: |
+          setup="Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64-setup.run"
+          installer/build-linux-setup.sh "$BORDERUST_BUILD_NAME" target/release/borderust "$setup"
+          HOME="$RUNNER_TEMP" "./$setup" --no-start
+          cmp target/release/borderust "$RUNNER_TEMP/.local/bin/borderust"
+      # The program only installs updates with this signature. Pull requests
+      # from forks do not get the key; their files stay unsigned.
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx --yes @tauri-apps/cli@2.12.4 signer sign "Borderust_${BORDERUST_BUILD_NAME}_linux-x86_64"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: borderust-linux
+          path: Borderust_*
+          if-no-files-found: error

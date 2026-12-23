@@ -1,0 +1,28 @@
+[package]
+name = "borderust"
+description = "One mouse for Windows and Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+borderust-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+iced = { version = "0.14", default-features = false, features = ["canvas", "tiny-skia", "thread-pool", "x11", "wayland"] }
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+iced_test = "0.14"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "tokio"] }
+
+[target."cfg(windows)".dependencies]
+tray-icon = { version = "0.28", default-features = false }
