@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 minisign-verify = "0.2"
