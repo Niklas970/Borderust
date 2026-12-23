@@ -1,2 +1,136 @@
-# grenzmaus
-Eine Maus und Tastatur für Windows und Linux
+<p align="center"><b>English</b> · <a href="README.de.md">Deutsch</a></p>
+
+<p align="center"><img src="assets/logo.svg" width="112" alt="Borderust logo"></p>
+
+<h1 align="center">Borderust</h1>
+
+<p align="center">
+  <a href="https://github.com/Niklas970/Borderust/releases/latest"><img src="https://img.shields.io/github/v/release/Niklas970/Borderust?label=Download" alt="Latest version"></a>
+  <a href="https://github.com/Niklas970/Borderust/actions/workflows/ci.yml"><img src="https://github.com/Niklas970/Borderust/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Niklas970/Borderust" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE)-0078d4" alt="Windows 10 | 11 | Linux (KDE)">
+  <img src="https://img.shields.io/badge/status-alpha-e2793f" alt="Alpha">
+  <img src="https://img.shields.io/badge/Rust-stable-dea584?logo=rust&logoColor=white" alt="Rust">
+</p>
+
+<p align="center">
+  One mouse and one keyboard for Windows and Linux.<br>
+  Push the mouse over the edge of the screen and it controls the other computer.
+</p>
+
+<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="#installation">Installation</a> · <a href="#getting-started">Getting started</a></p>
+
+<p align="center"><img src="assets/home.png" width="440" alt="Borderust is connected and shows both screens side by side"></p>
+
+> **Alpha.** Borderust has hardly been tested on real hardware. Please report problems as an [issue](https://github.com/Niklas970/Borderust/issues).
+
+## What Borderust does
+
+- **Push it over the edge.** The mouse switches on the side where the other screen stands: left, right, top or bottom. Clicks and scrolling go along.
+- **The keyboard follows.** It types where the mouse is.
+- **Shared clipboard.** Copied texts, pictures and files go along with the mouse.
+- **Up to four neighbours.** One on each side. Drag them in the window to where they stand.
+- **Pairing by code.** Both computers find each other in the network and show the same six digits. There are no addresses or keys to type.
+- **Encrypted.** From then on Borderust accepts only paired computers.
+- **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches.
+- **No switching by accident.** Set a delay at the edge, lock the corners, or let fullscreen games keep the mouse (Windows).
+- **Keyboard shortcut.** Switches back and forth without the edge.
+- **Locks and wakes.** Lock all computers together, and wake a sleeping one over the network.
+- **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.
+- **Dragging stays safe.** The mouse does not switch while a button is held.
+- **Stays out of the way.** Lives in the tray, starts when you sign in if you like, and updates itself with one click.
+- **Looks like you want.** Nine looks, nine accent colours, German and English.
+
+## Window
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="assets/code.png" alt="Compare the code"><br><b>Compare the code</b><br>Both computers show the same digits.</td>
+    <td width="50%" valign="top"><img src="assets/side.png" alt="Choose the side"><br><b>Choose the side</b><br>One click says where the other screen stands.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="assets/away.png" alt="Several computers"><br><b>Several computers</b><br>One on each side, here in the light look.</td>
+    <td width="50%" valign="top"><img src="assets/settings.png" alt="Settings"><br><b>Settings</b><br>Speed, edge, shortcut, clipboard, look and more.</td>
+  </tr>
+</table>
+
+## Installation
+
+**Windows:** download `Borderust_*_x64-setup.exe` from [Releases](https://github.com/Niklas970/Borderust/releases/latest) and run it. The setup needs no admin rights. It is not signed, so SmartScreen warns: "More info" → "Run anyway". If Windows asks about the firewall on the first start, allow the access.
+
+**Linux:** download `Borderust_*_linux-x86_64-setup.run` from [Releases](https://github.com/Niklas970/Borderust/releases/latest) and run it:
+
+```sh
+sh Borderust_*_linux-x86_64-setup.run
+```
+
+The setup needs no root, installs to `~/.local/bin` and adds Borderust to the start menu. `~/.local/bin/borderust-uninstall` removes it again.
+
+Requirements: Windows 10 or 11, and Linux with KDE Plasma 6.1 or later on Wayland. Both computers need the same version and the same network.
+
+## Getting started
+
+1. Start Borderust on both computers.
+2. If both show the same code, choose **Yes, the same** on both.
+3. One computer asks where the other screen stands: **Above**, **Left**, **Right** or **Below**. The other one takes the opposite side.
+4. On Linux, confirm the questions from KDE.
+
+Next time, starting it on both computers is enough. **Add computer** pairs one more. Closing the window leaves Borderust running in the tray, where you can also quit it.
+
+**Emergency key:** Win+Shift+Esc on Windows, Meta+Shift+Esc on KDE.
+
+### The other computer is not found
+
+Enter its address in the window. On at least one computer the firewall has to let UDP port 24850 through. If a computer was paired before, choose **Add computer** there.
+
+### Something does not work
+
+**Settings → Self-test** checks the network, the connection and what the desktop allows.
+
+## Privacy
+
+Mouse, keyboard and clipboard stay in your own network. There is no account, no telemetry and no ads. Borderust only asks GitHub whether there is a new version. Visible in the network are the computer name and the fingerprint of the public key. Keys and settings are stored in `%APPDATA%\borderust` or `~/.config/borderust`. More under [Security](SECURITY.md).
+
+## Limits
+
+- On Windows the own pointer stays visible in the middle of the screen meanwhile.
+- Windows running as administrator and the Windows sign-in screen cannot be controlled.
+- Without a mouse attached, the pointer may be invisible on Windows.
+- Linux desktops other than KDE are untested.
+- Copied files: up to 50 files and 256 MB, no folders.
+- On Linux, fullscreen games do not lock the mouse. The delay at the edge helps.
+- Waking works over a cable and only if it is allowed in the BIOS and in the system.
+
+## Development
+
+Rust for the core and the interface ([iced](https://iced.rs)).
+
+| Path | Contents |
+|---|---|
+| `crates/core` | Discovery, pairing, encrypted link, handover, clipboard, updates, access to mouse and keyboard |
+| `crates/gui` | The `borderust` program: window, settings, tray |
+| `installer` | Setups for Windows and Linux |
+
+```sh
+cargo test
+cargo run --release -p borderust
+```
+
+Before a commit: `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`. New dependencies need a permissive license (`cargo deny check`). Please do not take code from GPL projects, because Borderust is MIT-licensed.
+
+The pictures in `assets` come from the test `pictures`:
+
+```sh
+BORDERUST_PICTURES=/tmp/pictures cargo test -p borderust pictures -- --ignored
+```
+
+### Versions
+
+- **Release:** `0.1.0`, `0.1.1` and so on. Raise the version in `Cargo.toml`, rewrite `.github/release-notes.md`, then run the "Release" workflow.
+- **Test version:** `0.1.0.1`, `0.1.0.2` and so on, counted from the latest release. The "Test build" workflow builds them for every pull request and for `main`. The files are attached to the run under "Artifacts". Once the repository is public, they also go to the package `borderust-test`, and programs with **Offer test versions** turned on find them there.
+
+Updates are signed. The workflows need the secret `TAURI_SIGNING_PRIVATE_KEY`, the same key as for Faderust.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,211 @@
+//! Key codes. Between the computers they are Linux evdev codes, see
+//! linux/input-event-codes.h. Windows uses the scan codes of the old PC
+//! keyboard, which are the same for the main block.
+
+use std::collections::HashSet;
+
+use crate::{config::SwitchKey, protocol::Key};
+
+const ESC: Key = Key(1);
+const LEFT_CTRL: Key = Key(29);
+const LEFT_SHIFT: Key = Key(42);
+const RIGHT_SHIFT: Key = Key(54);
+const LEFT_ALT: Key = Key(56);
+const SPACE: Key = Key(57);
+const SCROLL_LOCK: Key = Key(70);
+const RIGHT_CTRL: Key = Key(97);
+const LEFT_SUPER: Key = Key(125);
+const RIGHT_SUPER: Key = Key(126);
+
+const SHIFT: [Key; 2] = [LEFT_SHIFT, RIGHT_SHIFT];
+const CTRL: [Key; 2] = [LEFT_CTRL, RIGHT_CTRL];
+const SUPER: [Key; 2] = [LEFT_SUPER, RIGHT_SUPER];
+
+/// Windows scan codes that differ from the evdev code: evdev, scan code, and
+/// whether it belongs to the extended block.
+#[cfg(any(windows, test))]
+const SCAN_CODES: [(u16, u16, bool); 49] = [
+    (85, 0x76, false),
+    (89, 0x73, false),
+    (92, 0x79, false),
+    (93, 0x70, false),
+    (94, 0x7b, false),
+    (96, 0x1c, true),
+    (97, 0x1d, true),
+    (98, 0x35, true),
+    (99, 0x37, true),
+    (100, 0x38, true),
+    (102, 0x47, true),
+    (103, 0x48, true),
+    (104, 0x49, true),
+    (105, 0x4b, true),
+    (106, 0x4d, true),
+    (107, 0x4f, true),
+    (108, 0x50, true),
+    (109, 0x51, true),
+    (110, 0x52, true),
+    (111, 0x53, true),
+    (113, 0x20, true),
+    (114, 0x2e, true),
+    (115, 0x30, true),
+    (117, 0x59, false),
+    (124, 0x7d, false),
+    (125, 0x5b, true),
+    (126, 0x5c, true),
+    (127, 0x5d, true),
+    (140, 0x21, true),
+    (155, 0x6c, true),
+    (158, 0x6a, true),
+    (159, 0x69, true),
+    (163, 0x19, true),
+    (164, 0x22, true),
+    (165, 0x10, true),
+    (166, 0x24, true),
+    (172, 0x32, true),
+    (173, 0x67, true),
+    (183, 0x64, false),
+    (184, 0x65, false),
+    (185, 0x66, false),
+    (186, 0x67, false),
+    (187, 0x68, false),
+    (188, 0x69, false),
+    (189, 0x6a, false),
+    (190, 0x6b, false),
+    (191, 0x6c, false),
+    (192, 0x6d, false),
+    (193, 0x6e, false),
+];
+
+/// Up to here both codes are equal, apart from the codes that Linux skips.
+#[cfg(any(windows, test))]
+const LAST_EQUAL: u16 = 88;
+
+/// Pause has no scan code of its own.
+#[cfg(windows)]
+pub const PAUSE: Key = Key(119);
+
+#[cfg(any(windows, test))]
+pub fn from_scan_code(scan: u16, extended: bool) -> Option<Key> {
+    // Windows marks these as extended, although their code is not.
+    let extended = extended && !matches!(scan, 0x36 | 0x45);
+    // Print together with Alt.
+    if scan == 0x54 {
+        return Some(Key(99));
+    }
+    let special = SCAN_CODES
+        .iter()
+        .find(|(_, s, e)| (*s, *e) == (scan, extended));
+    match special {
+        Some((code, ..)) => Some(Key(*code)),
+        None if !extended && (1..=LAST_EQUAL).contains(&scan) => Some(Key(scan)),
+        None => None,
+    }
+}
+
+/// Scan code and whether it is extended.
+#[cfg(any(windows, test))]
+pub fn to_scan_code(key: Key) -> Option<(u16, bool)> {
+    let special = SCAN_CODES.iter().find(|(code, ..)| *code == key.0);
+    match special {
+        Some((_, scan, extended)) => Some((*scan, *extended)),
+        None if (1..=LAST_EQUAL).contains(&key.0) && key.0 != 84 => Some((key.0, false)),
+        None => None,
+    }
+}
+
+/// Modifiers do not repeat while they are held.
+#[cfg(any(windows, test))]
+pub fn repeats(key: Key) -> bool {
+    let modifiers = [SHIFT, CTRL, SUPER].concat();
+    !modifiers.contains(&key) && ![56, 58, 69, 70, 100].contains(&key.0)
+}
+
+/// The keys that are down right now, to recognize combinations.
+#[derive(Default)]
+pub struct Held(HashSet<Key>);
+
+impl Held {
+    /// Returns false if this only repeats what is known.
+    pub fn update(&mut self, key: Key, pressed: bool) -> bool {
+        if pressed {
+            self.0.insert(key)
+        } else {
+            self.0.remove(&key)
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn retain(&mut self, keep: impl FnMut(&Key) -> bool) {
+        self.0.retain(keep);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn any(&self, keys: &[Key]) -> bool {
+        keys.iter().any(|key| self.0.contains(key))
+    }
+
+    /// Win+Shift+Esc, the same combination KDE uses.
+    pub fn is_emergency(&self, pressed: Key) -> bool {
+        pressed == ESC && self.any(&SUPER) && self.any(&SHIFT)
+    }
+
+    pub fn is_switch(&self, pressed: Key, chosen: SwitchKey) -> bool {
+        match chosen {
+            SwitchKey::Off => false,
+            SwitchKey::SuperShiftSpace => pressed == SPACE && self.any(&SUPER) && self.any(&SHIFT),
+            SwitchKey::CtrlAltSpace => pressed == SPACE && self.any(&CTRL) && self.any(&[LEFT_ALT]),
+            SwitchKey::ScrollLock => pressed == SCROLL_LOCK,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_codes_survive_a_round_trip() {
+        for code in 1..=255 {
+            if let Some((scan, extended)) = to_scan_code(Key(code)) {
+                assert_eq!(from_scan_code(scan, extended), Some(Key(code)), "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn known_keys_match() {
+        for (code, scan, extended) in [
+            (30, 0x1e, false),
+            (86, 0x56, false),
+            (88, 0x58, false),
+            (103, 0x48, true),
+            (72, 0x48, false),
+            (100, 0x38, true),
+        ] {
+            assert_eq!(from_scan_code(scan, extended), Some(Key(code)));
+            assert_eq!(to_scan_code(Key(code)), Some((scan, extended)));
+        }
+        // Right shift and num lock carry a wrong mark.
+        assert_eq!(from_scan_code(0x36, true), Some(RIGHT_SHIFT));
+        assert_eq!(from_scan_code(0x45, true), Some(Key(69)));
+        assert!(repeats(Key(30)) && !repeats(LEFT_CTRL) && !repeats(LEFT_ALT));
+    }
+
+    #[test]
+    fn combinations_need_every_key() {
+        let mut held = Held::default();
+        assert!(!held.is_emergency(ESC));
+        assert!(held.update(RIGHT_SUPER, true) && held.update(LEFT_SHIFT, true));
+        assert!(!held.update(LEFT_SHIFT, true));
+        assert!(held.is_emergency(ESC) && !held.is_emergency(SPACE));
+        assert!(held.is_switch(SPACE, SwitchKey::SuperShiftSpace));
+        assert!(!held.is_switch(SPACE, SwitchKey::CtrlAltSpace));
+        assert!(!held.is_switch(SPACE, SwitchKey::Off));
+        held.update(LEFT_SHIFT, false);
+        assert!(!held.is_emergency(ESC));
+        assert!(held.is_switch(SCROLL_LOCK, SwitchKey::ScrollLock));
+    }
+}
