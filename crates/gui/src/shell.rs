@@ -25,6 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const UPDATE_INTERVAL: Duration = Duration::from_hours(6);
 
 /// False if the program is already running. That one then shows its window.
+/// Another version gives way to this one instead.
 pub fn is_first(port: u16, wishes: &UnboundedSender<Wish>) -> bool {
     // The mouse uses the same number, but over UDP.
     let address = (Ipv4Addr::LOCALHOST, port);
@@ -36,8 +37,15 @@ pub fn is_first(port: u16, wishes: &UnboundedSender<Wish>) -> bool {
             other.read_exact(&mut answer)?;
             Ok(answer == *SHOW)
         });
-        // Something else may use the port.
-        return !told.unwrap_or(false);
+        if !told.unwrap_or(false) {
+            // Something else uses the port.
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if other_version::stop(port) {
+            return is_first(port, wishes);
+        }
+        return false;
     };
     let wishes = wishes.clone();
     thread::spawn(move || {
@@ -59,6 +67,74 @@ pub fn remind_of_updates(wishes: UnboundedSender<Wish>) {
             thread::sleep(UPDATE_INTERVAL);
         }
     });
+}
+
+/// On Linux the bare program can run from any folder, so an old version may
+/// still be running when a new one starts. The Windows setup takes care of that.
+#[cfg(target_os = "linux")]
+mod other_version {
+    use std::{
+        fs,
+        net::{Ipv4Addr, TcpListener},
+        path::{Path, PathBuf},
+        process::Command,
+        thread,
+        time::Duration,
+    };
+
+    /// Stops the program that listens on the port, if it is a different file
+    /// than this one. True once the port is free.
+    pub fn stop(port: u16) -> bool {
+        let Some(process) = listener(port) else {
+            return false;
+        };
+        if same_program(&process.join("exe")).unwrap_or(true) {
+            return false;
+        }
+        let Some(id) = process.file_name() else {
+            return false;
+        };
+        if !Command::new("kill")
+            .arg(id)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return false;
+        }
+        (0..30).any(|_| {
+            thread::sleep(Duration::from_millis(100));
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+        })
+    }
+
+    /// The folder in `/proc` of the process that listens on the port. Only
+    /// finds processes of this user.
+    pub fn listener(port: u16) -> Option<PathBuf> {
+        let table = fs::read_to_string("/proc/net/tcp").ok()?;
+        let address = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
+        let socket = table.lines().find_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            // 0A: listening
+            let found = *fields.get(1)? == address && *fields.get(3)? == "0A";
+            found.then(|| format!("socket:[{}]", fields.get(9).unwrap_or(&"")))
+        })?;
+        fs::read_dir("/proc").ok()?.flatten().find_map(|process| {
+            // Leaves out names such as `self`.
+            process.file_name().to_str()?.parse::<u32>().ok()?;
+            let files = fs::read_dir(process.path().join("fd")).ok()?;
+            files
+                .flatten()
+                .any(|file| fs::read_link(file.path()).is_ok_and(|to| to == Path::new(&socket)))
+                .then(|| process.path())
+        })
+    }
+
+    /// Reads the files, because an old one may be replaced or deleted.
+    fn same_program(other: &Path) -> std::io::Result<bool> {
+        let own = Path::new("/proc/self/exe");
+        Ok(fs::metadata(own)?.len() == fs::metadata(other)?.len()
+            && fs::read(own)? == fs::read(other)?)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -234,6 +310,11 @@ mod tests {
         drop(free);
         let (wishes, mut heard) = unbounded_channel();
         assert!(is_first(port, &wishes));
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            other_version::listener(port),
+            Some(format!("/proc/{}", std::process::id()).into())
+        );
         assert!(!is_first(port, &wishes));
         assert_eq!(heard.blocking_recv(), Some(Wish::Show));
     }
