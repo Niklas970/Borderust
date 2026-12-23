@@ -3,6 +3,8 @@
 /// Passed by the entry: start in the tray, without a window.
 pub const HIDDEN_ARG: &str = "--hidden";
 
+#[cfg(target_os = "linux")]
+pub use system::refresh;
 pub use system::{enabled, set};
 
 #[cfg(target_os = "linux")]
@@ -21,6 +23,11 @@ mod system {
 
     pub fn enabled() -> bool {
         path().is_some_and(|path| path.exists())
+    }
+
+    /// Lets the entry start this program, not a copy that was used before.
+    pub fn refresh() -> Result<()> {
+        if enabled() { set(true) } else { Ok(()) }
     }
 
     pub fn set(on: bool) -> Result<()> {

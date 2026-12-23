@@ -35,6 +35,17 @@ fail() {
   exit 1
 }
 
+# Stops every Borderust of this user, also a bare program in another folder. It
+# would keep the old version: a new start only shows its window.
+# shellcheck disable=SC2016
+stop='for process in /proc/[0-9]*; do
+  exe=$(readlink "$process/exe" 2>/dev/null) || continue
+  exe=${exe% (deleted)}
+  case "${exe##*/}" in
+    borderust|Borderust_*_linux-x86_64*) kill "${process#/proc/}" 2>/dev/null || true ;;
+  esac
+done'
+
 start=1
 case "${1:-}" in
   "") ;;
@@ -58,11 +69,7 @@ cat > "$remove" <<END
 #!/bin/sh
 # Removes Borderust. Settings and pairings stay in ~/.config/borderust.
 data="\${XDG_DATA_HOME:-\$HOME/.local/share}"
-for process in /proc/[0-9]*; do
-  case "\$(readlink "\$process/exe" 2>/dev/null)" in
-    "$program"|"$program (deleted)") kill "\${process#/proc/}" ;;
-  esac
-done
+$stop
 rm -f "$program" \\
   "\$data/applications/$ID.desktop" \\
   "\$data/icons/hicolor/scalable/apps/$ID.svg" \\
@@ -71,15 +78,9 @@ rm -f "$program" \\
 END
 chmod 755 "$remove"
 
-# A running Borderust would keep the old version.
-for process in /proc/[0-9]*; do
-  case "$(readlink "$process/exe" 2>/dev/null)" in
-    "$program"|"$program (deleted)")
-      kill "${process#/proc/}" 2>/dev/null || true
-      sleep 1
-      ;;
-  esac
-done
+eval "$stop"
+# It frees its port for the new one.
+sleep 1
 mv -f "$draft" "$program"
 
 say "Borderust $VERSION ist installiert: $program" "Borderust $VERSION is installed: $program"
