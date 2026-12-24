@@ -21,7 +21,10 @@ use borderust_core::{
     tls::Trust,
 };
 use tokio::{
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
+    },
     task::JoinHandle,
     time::timeout,
 };
@@ -66,6 +69,8 @@ struct Computer {
     orders: UnboundedSender<Order>,
     events: UnboundedReceiver<Event>,
     clipboard: Shared,
+    active: watch::Sender<bool>,
+    kept_awake: UnboundedReceiver<()>,
     task: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -104,9 +109,13 @@ impl Computer {
             events,
             commands: commands_in,
         };
+        let (active, active_out) = watch::channel(false);
+        let (keep_awake, kept_awake) = unbounded_channel();
         let tools = Tools {
             clipboard: Some(clipboard(&clipboard_content)),
             locked: unbounded_channel().1,
+            active: active_out,
+            keep_awake,
             folder: "unused".into(),
         };
         let watcher = move |event| {
@@ -122,6 +131,8 @@ impl Computer {
             orders,
             events: events_out,
             clipboard: clipboard_content,
+            active,
+            kept_awake,
             task: tokio::spawn(task),
         }
     }
@@ -321,6 +332,17 @@ async fn an_update_is_passed_on() {
     a.orders.send(Order::UpdateOthers).unwrap();
     let asked = async { while !matches!(b.events.recv().await, Some(Event::Update)) {} };
     timeout(Duration::from_secs(5), asked).await.unwrap();
+}
+
+#[tokio::test]
+async fn working_here_keeps_the_others_awake() {
+    let (mut a, mut b) = pair().await;
+    a.active.send(true).unwrap();
+    let kept = timeout(Duration::from_secs(5), b.kept_awake.recv());
+    kept.await.unwrap().unwrap();
+    // Being kept awake is not the same as being used.
+    let back = timeout(Duration::from_secs(3), a.kept_awake.recv());
+    assert!(back.await.is_err());
 }
 
 #[tokio::test]

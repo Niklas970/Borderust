@@ -2,6 +2,7 @@
 //! keyboard and clipboard.
 
 pub mod autostart;
+pub mod awake;
 pub mod clipboard;
 pub mod config;
 #[cfg(target_os = "linux")]

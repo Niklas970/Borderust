@@ -275,6 +275,15 @@ fn sharing(settings: &Settings) -> Element<'_, Message> {
         settings.lock_together,
         |on| change(settings, |s| s.lock_together = on),
     ));
+    body = body.push(switch(
+        tr!("Zusammen wach bleiben", "Stay awake together"),
+        tr!(
+            "Solange du an einem Rechner arbeitest, schlafen die anderen nicht ein.",
+            "While you work on one computer, the others do not go to sleep."
+        ),
+        settings.keep_awake,
+        |on| change(settings, |s| s.keep_awake = on),
+    ));
     card(body)
 }
 

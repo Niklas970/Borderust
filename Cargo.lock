@@ -424,6 +424,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.101.0",
 ]
 

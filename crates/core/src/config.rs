@@ -65,6 +65,8 @@ pub struct Settings {
     pub invert_scroll: bool,
     pub switch_key: SwitchKey,
     pub lock_together: bool,
+    /// Working on one computer keeps the others awake.
+    pub keep_awake: bool,
     /// Say on the screen where the mouse went.
     pub notice: bool,
     pub language: Language,
@@ -88,6 +90,7 @@ impl Default for Settings {
             invert_scroll: false,
             switch_key: SwitchKey::Off,
             lock_together: false,
+            keep_awake: true,
             notice: true,
             language: Language::System,
             look: String::new(),
