@@ -10,9 +10,11 @@ use tokio::{
 };
 
 use crate::{
+    VERSION,
     clipboard::{Clipboard, Mark},
     config::{Config, Settings},
     device::{CaptureEvent, DeviceCommand, Mouse, Watch},
+    discovery,
     engine::{Engine, Input, Output, Place},
     identity::Fingerprint,
     journal,
@@ -45,6 +47,8 @@ pub struct Computer {
     pub monitors: Vec<Rect>,
     pub latency: Option<Duration>,
     pub can_wake: bool,
+    /// Of the program there, if it differs from this one.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +94,17 @@ pub enum Event {
     Arrange(Fingerprint, Edge),
     /// The peer was seen at this address.
     Seen(Fingerprint, SocketAddrV4),
+    /// A peer asks this computer to update.
+    Update,
+}
+
+/// What the rest of the program wants while the mouse is shared.
+#[derive(Debug)]
+pub enum Order {
+    /// The settings have changed.
+    Configure(Config),
+    /// Asks all peers to update.
+    UpdateOthers,
 }
 
 /// What sharing works with, apart from the mouse and the links.
@@ -118,6 +133,7 @@ struct Active {
     monitors: Vec<Rect>,
     /// What both clipboards held last.
     mark: Option<Mark>,
+    version: Option<String>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -179,20 +195,22 @@ struct Share<W> {
     config: Config,
     tools: Tools,
     links: Vec<Active>,
-    outdated: Vec<Fingerprint>,
+    /// They run another version, maybe a known one.
+    outdated: Vec<(Fingerprint, Option<String>)>,
     inbox: Inbox,
     watcher: W,
     last: Option<Overview>,
 }
 
 /// Shares the mouse until `arrivals` closes, or until the access to it is
-/// lost, which is an error. `configs` delivers every change of the settings.
+/// lost, which is an error. `orders` come from the rest of the
+/// program.
 pub async fn run(
     mut mouse: Mouse,
     mut tools: Tools,
     config: Config,
     mut arrivals: Receiver<Arrival>,
-    mut configs: UnboundedReceiver<Config>,
+    mut orders: UnboundedReceiver<Order>,
     watcher: impl FnMut(Event),
 ) -> Result<()> {
     let (inbox, mut news) = unbounded_channel();
@@ -231,7 +249,10 @@ pub async fn run(
             Some((id, news)) = news.recv() => share.heard(id, news).await,
             arrival = arrivals.recv() => match arrival {
                 Some(Arrival::Link(link)) => share.linked(link).await,
-                Some(Arrival::Outdated(who)) => share.outdated.push(who),
+                Some(Arrival::Outdated(who, version)) => {
+                    share.outdated.retain(|(known, _)| *known != who);
+                    share.outdated.push((who, version));
+                }
                 None => {
                     // Leaves neither a hidden mouse nor a held key behind.
                     while let Some(link) = share.links.first() {
@@ -241,7 +262,10 @@ pub async fn run(
                     return Ok(());
                 }
             },
-            Some(config) = configs.recv() => share.configure(config).await,
+            Some(order) = orders.recv() => match order {
+                Order::Configure(config) => share.configure(config).await,
+                Order::UpdateOthers => share.send_all(&Message::Update).await,
+            },
             Some(()) = locked.recv() => {
                 if share.config.settings.lock_together {
                     share.send_all(&Message::Lock).await;
@@ -331,6 +355,10 @@ impl<W: FnMut(Event)> Share<W> {
                     (self.watcher)(Event::Arrange(who, wish));
                 }
             }
+            News::Message(Message::Program { version }) => {
+                link.version = discovery::plain_version(&version).filter(|v| v != VERSION);
+            }
+            News::Message(Message::Update) => (self.watcher)(Event::Update),
             News::Message(Message::Lock) => {
                 if self.settings().lock_together {
                     tokio::spawn(async {
@@ -356,7 +384,7 @@ impl<W: FnMut(Event)> Share<W> {
             let id = old.channel.id();
             self.unlink(id).await;
         }
-        self.outdated.retain(|who| *who != link.peer);
+        self.outdated.retain(|(who, _)| *who != link.peer);
         journal::note(format!("connected at the {edge:?} edge"));
         (self.watcher)(Event::Seen(link.peer, link.address));
 
@@ -379,9 +407,14 @@ impl<W: FnMut(Event)> Share<W> {
             channel: link.channel,
             monitors: vec![],
             mark: None,
+            version: None,
             tasks,
         });
         self.handle(Input::LinkUp(edge)).await;
+        if let Some(link) = self.link(edge) {
+            let version = VERSION.to_owned();
+            let _ = link.sender.send(&Message::Program { version }).await;
+        }
         self.tell_screens().await;
     }
 
@@ -439,10 +472,14 @@ impl<W: FnMut(Event)> Share<W> {
     fn report(&mut self) {
         let computers = self.config.peers.iter().map(|peer| {
             let link = self.links.iter().find(|l| l.who == peer.fingerprint);
-            let state = match link {
-                Some(_) => LinkState::Linked,
-                None if self.outdated.contains(&peer.fingerprint) => LinkState::Outdated,
-                None => LinkState::Waiting,
+            let outdated = self
+                .outdated
+                .iter()
+                .find(|(who, _)| *who == peer.fingerprint);
+            let (state, version) = match (link, outdated) {
+                (Some(link), _) => (LinkState::Linked, link.version.clone()),
+                (None, Some((_, version))) => (LinkState::Outdated, version.clone()),
+                (None, None) => (LinkState::Waiting, None),
             };
             Computer {
                 fingerprint: peer.fingerprint,
@@ -456,6 +493,7 @@ impl<W: FnMut(Event)> Share<W> {
                     Duration::from_millis(latency as u64)
                 }),
                 can_wake: peer.mac.is_some(),
+                version,
             }
         });
         let overview = Overview {

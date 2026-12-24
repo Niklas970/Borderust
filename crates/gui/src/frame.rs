@@ -87,7 +87,9 @@ pub fn title_bar<'a>(
     let bar = row![
         image(logo.clone()).width(LOGO).height(LOGO),
         text("BORDERUST").size(14).font(BOLD),
-        text(format!("v{}", crate::VERSION)).size(12).color(c.muted),
+        text(format!("v{}", borderust_core::VERSION))
+            .size(12)
+            .color(c.muted),
         space::horizontal(),
         choice,
         row![

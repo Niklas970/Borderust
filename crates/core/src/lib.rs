@@ -27,3 +27,9 @@ pub mod tls;
 pub mod transfer;
 pub mod update;
 pub mod wake;
+
+/// Test builds carry a fourth part that counts the changes since the release.
+pub const VERSION: &str = match option_env!("BORDERUST_BUILD_NAME") {
+    Some(name) => name,
+    None => env!("CARGO_PKG_VERSION"),
+};

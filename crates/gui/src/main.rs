@@ -8,7 +8,6 @@ mod style;
 mod window;
 
 use std::{
-    env,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -17,6 +16,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use borderust_core::{
+    VERSION,
     session::{self, Command, DEFAULT_PORT, Folders, Session, Status},
     tr,
     update::Next,
@@ -35,11 +35,6 @@ const WINDOW_SIZE: Size = Size::new(540.0, 660.0);
 const SMALLEST_WINDOW: Size = Size::new(460.0, 520.0);
 const ICON: &[u8] = include_bytes!("../assets/icon.rgba");
 const ICON_SIZE: u32 = 64;
-/// Test builds carry a fourth part that counts the changes since the release.
-const VERSION: &str = match option_env!("BORDERUST_BUILD_NAME") {
-    Some(name) => name,
-    None => env!("CARGO_PKG_VERSION"),
-};
 const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One mouse for Windows and Linux.
@@ -61,7 +56,7 @@ struct Options {
 /// may be deleted.
 #[cfg(windows)]
 fn user_dirs() -> Option<(PathBuf, PathBuf)> {
-    Some((env::var_os("APPDATA")?.into(), env::temp_dir()))
+    Some((std::env::var_os("APPDATA")?.into(), std::env::temp_dir()))
 }
 
 #[cfg(target_os = "linux")]

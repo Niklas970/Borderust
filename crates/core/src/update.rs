@@ -34,7 +34,7 @@ const PLATFORM: &str = if cfg!(windows) {
 };
 const MAX_TAGS: usize = 20;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Update {
     pub version: String,
     url: String,
@@ -94,7 +94,12 @@ pub fn check(current: &str, test_versions: bool) -> Result<Option<Update>> {
     } else {
         Some(release?)
     };
-    Ok(newest.filter(|u| parts(&u.version) > parts(current)))
+    Ok(newest.filter(|u| newer(&u.version, current)))
+}
+
+/// Whether `version` came after `other`.
+pub fn newer(version: &str, other: &str) -> bool {
+    parts(version) > parts(other)
 }
 
 /// `0.1.0.3` is newer than `0.1.0` and older than `0.1.1`.

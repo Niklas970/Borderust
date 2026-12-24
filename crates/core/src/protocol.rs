@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::screen::Rect;
 
 /// Raised on every incompatible change to the types in this module.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -120,6 +120,13 @@ pub enum Message {
     },
     /// The sender's screen was locked.
     Lock,
+    /// The version of the program, which changes more often than
+    /// [`PROTOCOL_VERSION`].
+    Program {
+        version: String,
+    },
+    /// The user is updating the sender and wants the receiver to follow.
+    Update,
 }
 
 /// Relative pointer movement in pixels.

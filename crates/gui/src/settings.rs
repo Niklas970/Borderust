@@ -363,7 +363,7 @@ fn program(window: &Window) -> Element<'_, Message> {
 
 fn updates(window: &Window) -> Element<'_, Message> {
     let look = || small_button(tr!("Suchen", "Check"), Message::LookForUpdate);
-    let version = crate::VERSION;
+    let version = borderust_core::VERSION;
     let (hint, action) = match &window.updates {
         Updates::Found(update) => return offer(update),
         Updates::Unknown => (String::new(), Some(look())),

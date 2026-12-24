@@ -17,7 +17,7 @@ use borderust_core::{
     meeting::Arrival,
     protocol::{Button, Edge, Key},
     screen::{Rect, Screen},
-    share::{self, Event, LinkState, Overview, Tools},
+    share::{self, Event, LinkState, Order, Overview, Tools},
     tls::Trust,
 };
 use tokio::{
@@ -63,7 +63,7 @@ struct Computer {
     mouse: UnboundedSender<CaptureEvent>,
     commands: UnboundedReceiver<DeviceCommand>,
     links: mpsc::Sender<Arrival>,
-    configs: UnboundedSender<Config>,
+    orders: UnboundedSender<Order>,
     events: UnboundedReceiver<Event>,
     clipboard: Shared,
     task: JoinHandle<anyhow::Result<()>>,
@@ -96,7 +96,7 @@ impl Computer {
         let (mouse, events) = unbounded_channel();
         let (commands_in, commands) = unbounded_channel();
         let (links, arrivals) = mpsc::channel(1);
-        let (configs, configs_out) = unbounded_channel();
+        let (orders, orders_out) = unbounded_channel();
         let (events_in, events_out) = unbounded_channel();
         let clipboard_content = Arc::new(Mutex::new(Content::Text(String::new())));
         let device = Mouse {
@@ -112,21 +112,14 @@ impl Computer {
         let watcher = move |event| {
             let _ = events_in.send(event);
         };
-        let task = share::run(
-            device,
-            tools,
-            config.clone(),
-            arrivals,
-            configs_out,
-            watcher,
-        );
+        let task = share::run(device, tools, config.clone(), arrivals, orders_out, watcher);
         Self {
             port,
             config,
             mouse,
             commands,
             links,
-            configs,
+            orders,
             events: events_out,
             clipboard: clipboard_content,
             task: tokio::spawn(task),
@@ -254,7 +247,7 @@ async fn the_clipboard_can_stay_at_home() {
     let mut config = a.config.clone();
     config.settings.clipboard = false;
     config.settings.speed = 3.0;
-    a.configs.send(config).unwrap();
+    a.orders.send(Order::Configure(config)).unwrap();
     // The change of speed shows that the settings have arrived.
     a.commands.recv().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -308,7 +301,7 @@ async fn moving_a_screen_moves_it_on_both_sides() {
     let who = a.config.peers[0].fingerprint;
     let mut config = a.config.clone();
     config.arrange(who, Edge::Top);
-    a.configs.send(config).unwrap();
+    a.orders.send(Order::Configure(config)).unwrap();
     loop {
         if let Some(Event::Arrange(_, edge)) = b.events.recv().await {
             assert_eq!(edge, Edge::Bottom);
@@ -320,6 +313,14 @@ async fn moving_a_screen_moves_it_on_both_sides() {
     assert_eq!(a.next().await, DeviceCommand::Release { at: None });
     a.cross(Edge::Top);
     assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+}
+
+#[tokio::test]
+async fn an_update_is_passed_on() {
+    let (a, mut b) = pair().await;
+    a.orders.send(Order::UpdateOthers).unwrap();
+    let asked = async { while !matches!(b.events.recv().await, Some(Event::Update)) {} };
+    timeout(Duration::from_secs(5), asked).await.unwrap();
 }
 
 #[tokio::test]

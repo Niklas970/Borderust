@@ -7,7 +7,7 @@ use std::{
 };
 
 use borderust_core::{
-    autostart,
+    VERSION, autostart,
     config::{Config, Settings},
     device::Step,
     engine::Place,
@@ -18,7 +18,7 @@ use borderust_core::{
     session::{Command, DEFAULT_PORT, Status},
     share::{Computer, LinkState, Overview},
     tr,
-    update::{self, Next, Update},
+    update::{self, Next, Update, newer},
 };
 use iced::{
     Alignment, Element, Font, Length, Task,
@@ -39,6 +39,10 @@ pub struct Window {
     pub config: Config,
     pub autostart: bool,
     pub updates: Updates,
+    /// Another computer is updating and asked this one to follow.
+    follow: bool,
+    /// The newest version seen on another computer.
+    seen: Option<String>,
     /// The answers of the last self-test. Nothing while it runs.
     checks: Option<Vec<Check>>,
     /// The report about them is in the clipboard.
@@ -105,6 +109,8 @@ impl Window {
             config: Config::default(),
             autostart: autostart::enabled(),
             updates: Updates::Unknown,
+            follow: false,
+            seen: None,
             checks: None,
             copied: false,
             removing: None,
@@ -124,7 +130,17 @@ impl Window {
                 self.config = config;
             }
             Message::Status(Status::Checked(checks)) => self.checks = Some(checks),
-            Message::Status(status) => self.status = status,
+            Message::Status(Status::UpdateWanted) => {
+                if let Updates::Found(update) = &self.updates {
+                    return self.install(update.clone());
+                }
+                self.follow = !matches!(self.updates, Updates::Loading(_));
+                return self.look_for_update(true);
+            }
+            Message::Status(status) => {
+                self.status = status;
+                return self.look_after_others();
+            }
             Message::Send(command) => {
                 self.removing = None;
                 self.send(command);
@@ -148,7 +164,7 @@ impl Window {
             Message::CopyReport => {
                 self.copied = true;
                 let checks = self.checks.as_deref().unwrap_or_default();
-                let report = journal::report(crate::VERSION, &self.config.settings, checks);
+                let report = journal::report(VERSION, &self.config.settings, checks);
                 return iced::clipboard::write(report);
             }
             Message::Removing(who) => self.removing = who,
@@ -164,6 +180,10 @@ impl Window {
             },
             Message::LookForUpdate => return self.look_for_update(false),
             Message::Checked(quietly, answer) => {
+                let follow = std::mem::take(&mut self.follow);
+                if let (true, Ok(Some(update))) = (follow, &answer) {
+                    return self.install(update.clone());
+                }
                 self.updates = match answer {
                     Ok(Some(update)) => Updates::Found(update),
                     Ok(None) => Updates::None,
@@ -172,18 +192,38 @@ impl Window {
                 }
             }
             Message::Install(update) => {
-                self.updates = Updates::Loading(update.clone());
-                let folder = self.downloads.clone();
-                let work = async move { update::prepare(&update, &folder) };
-                return Task::perform(work, |next| {
-                    Message::Prepared(next.map_err(|error| format!("{error:#}")))
-                });
+                self.send(Command::UpdateOthers);
+                return self.install(update);
             }
             Message::Prepared(Err(error)) => self.updates = Updates::Failed(error),
             // The program takes care of these.
             Message::Prepared(Ok(_)) | Message::Frame(_) => {}
         }
         Task::none()
+    }
+
+    fn install(&mut self, update: Update) -> Task<Message> {
+        self.updates = Updates::Loading(update.clone());
+        let folder = self.downloads.clone();
+        let work = async move { update::prepare(&update, &folder) };
+        Task::perform(work, |next| {
+            Message::Prepared(next.map_err(|error| format!("{error:#}")))
+        })
+    }
+
+    /// A newer version on another computer means there is one for this
+    /// computer, too. Looks once for each version.
+    fn look_after_others(&mut self) -> Task<Message> {
+        let Status::Sharing(overview) = &self.status else {
+            return Task::none();
+        };
+        let known = self.seen.as_deref().unwrap_or(VERSION);
+        let versions = overview.computers.iter().filter_map(|c| c.version.clone());
+        let Some(version) = versions.into_iter().find(|v| newer(v, known)) else {
+            return Task::none();
+        };
+        self.seen = Some(version);
+        self.look_for_update(true)
     }
 
     /// A window that opens again starts from the beginning.
@@ -203,7 +243,7 @@ impl Window {
         }
         self.updates = Updates::Checking;
         let test_versions = self.config.settings.test_versions;
-        let work = async move { update::check(crate::VERSION, test_versions) };
+        let work = async move { update::check(VERSION, test_versions) };
         Task::perform(work, move |answer| {
             Message::Checked(quietly, answer.map_err(|error| format!("{error:#}")))
         })
@@ -293,7 +333,7 @@ impl Window {
                 ],
             ),
             // Kept elsewhere.
-            Status::Config(_) | Status::Checked(_) => space().into(),
+            Status::Config(_) | Status::Checked(_) | Status::UpdateWanted => space().into(),
         }
     }
 
@@ -398,6 +438,13 @@ impl Window {
             (LinkState::Linked, None) => (c.signal, tr!("Verbunden", "Connected")),
             (LinkState::Waiting, _) => (c.muted, tr!("Nicht verbunden", "Not connected")),
             (LinkState::Outdated, _) => (c.danger, tr!("Andere Version", "Another version")),
+        };
+        let state = match &computer.version {
+            Some(version) if computer.state == LinkState::Linked => {
+                tr!("{state}, Version {version}", "{state}, version {version}")
+            }
+            Some(version) => tr!("Version {version}", "Version {version}"),
+            None => state,
         };
         let mut line = row![
             text("●").size(12).color(color),
@@ -579,16 +626,25 @@ fn headline(overview: &Overview) -> (String, String) {
     }
     if let Some(computer) = in_state(LinkState::Outdated).next() {
         let name = &computer.name;
-        return (
-            tr!(
-                "{name} hat eine andere Version",
-                "{name} runs another version"
+        let hint = match &computer.version {
+            Some(version) if newer(version, VERSION) => tr!(
+                "Hier läuft {VERSION}, dort {version}. Installiere das Update auf diesem Rechner.",
+                "This is {VERSION}, over there is {version}. Install the update on this computer."
             ),
-            tr!(
-                "Beide Rechner brauchen dieselbe Version von Borderust.",
-                "Both computers need the same version of Borderust."
+            Some(version) => tr!(
+                "Hier läuft {VERSION}, dort {version}. Installiere das Update auf {name}.",
+                "This is {VERSION}, over there is {version}. Install the update on {name}."
             ),
+            None => tr!(
+                "Beide Rechner brauchen dieselbe Version. Hier läuft {VERSION}.",
+                "Both computers need the same version. This is {VERSION}."
+            ),
+        };
+        let title = tr!(
+            "{name} hat eine andere Version",
+            "{name} runs another version"
         );
+        return (title, hint);
     }
     let title = match &overview.computers[..] {
         [computer] => {
@@ -869,6 +925,7 @@ mod tests {
             monitors: vec![monitor(0, 0, 1920, 1080)],
             latency: Some(Duration::from_micros(1400)),
             can_wake: true,
+            version: None,
         }
     }
 
@@ -942,6 +999,44 @@ mod tests {
         assert!(window.state().paused && !window.state().connected);
         window.pause_or_resume();
         assert_eq!(commands.try_recv(), Ok(Command::Start));
+    }
+
+    #[test]
+    fn updates_reach_every_computer() {
+        let update = || {
+            let mut update = Update::default();
+            update.version = "99.0.0".into();
+            update
+        };
+        // Asking for it here passes it on.
+        let (mut window, mut commands) = window();
+        let _ = window.update(Message::Install(update()));
+        assert_eq!(commands.try_recv(), Ok(Command::UpdateOthers));
+
+        // Being asked installs it without passing it on again.
+        let (mut window, mut commands) = self::window();
+        show(&mut window, Status::UpdateWanted);
+        assert_eq!(window.updates, Updates::Checking);
+        let _ = window.update(Message::Checked(true, Ok(Some(update()))));
+        assert_eq!(window.updates, Updates::Loading(update()));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_newer_version_elsewhere_starts_one_search() {
+        let (mut window, _commands) = window();
+        let mut computer = away();
+        computer.state = LinkState::Outdated;
+        computer.version = Some("0.0.1".into());
+        show(&mut window, sharing(Place::Home, vec![computer.clone()]));
+        assert_eq!(window.updates, Updates::Unknown);
+        computer.version = Some("99.0.0".into());
+        let status = sharing(Place::Home, vec![computer]);
+        show(&mut window, status.clone());
+        assert_eq!(window.updates, Updates::Checking);
+        let _ = window.update(Message::Checked(true, Ok(None)));
+        show(&mut window, status);
+        assert_eq!(window.updates, Updates::None);
     }
 
     #[test]
@@ -1050,6 +1145,11 @@ mod tests {
             title: title.into(),
             detail: detail.into(),
         };
+        let outdated = Computer {
+            state: LinkState::Outdated,
+            version: Some("99.0.0".into()),
+            ..away()
+        };
         let checks = vec![
             check(Outcome::Good, PEER, "Verbunden, 1 ms."),
             check(Outcome::Bad, "laptop", "Nicht gefunden."),
@@ -1090,6 +1190,13 @@ mod tests {
                 "",
                 Page::Main,
                 sharing(Place::Away(Edge::Right), three()),
+            ),
+            (
+                "outdated",
+                "",
+                "",
+                Page::Main,
+                sharing(Place::Home, vec![outdated]),
             ),
             ("settings", "", "", Page::Settings, Status::Paused),
             (
