@@ -293,8 +293,9 @@ impl Hook {
                 let _ = self.events.send(CaptureEvent::Stopped);
                 return true;
             }
-            if self.held.borrow().is_switch(key, watch.switch_key) {
-                self.switch(&watch);
+            let shortcut = watch.shortcut(&self.held.borrow(), key);
+            if let Some(edge) = shortcut {
+                self.switch(&watch, edge);
                 return true;
             }
         }
@@ -317,13 +318,18 @@ impl Hook {
         true
     }
 
-    /// Brings the mouse to the peer visited last, or back.
-    fn switch(&self, watch: &Watch) {
+    /// Brings the mouse to the peer at `edge` or to the one visited last. If it
+    /// is already there, brings it back.
+    fn switch(&self, watch: &Watch, edge: Option<Edge>) {
         if self.shared.release(None) {
             let _ = self.events.send(CaptureEvent::Stopped);
-            return;
+            if edge.is_none() || edge == self.last_edge.get() {
+                return;
+            }
         }
-        let last = self.last_edge.get().filter(|e| watch.edges.contains(e));
+        let last = edge
+            .or(self.last_edge.get())
+            .filter(|e| watch.edges.contains(e));
         if let (Some(edge), Some(at)) = (last.or(watch.edges.first().copied()), cursor()) {
             let position = self.screen.borrow().position(edge, point(at));
             self.capture(edge, position, at);
@@ -666,7 +672,7 @@ fn scroll(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Settings;
+    use crate::config::Config;
 
     #[test]
     fn every_pixel_is_reachable() {
@@ -682,7 +688,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "moves the real mouse"]
     async fn the_real_pointer_follows() {
-        let mouse = open(Watch::new(vec![], &Settings::default())).unwrap();
+        let mouse = open(Watch::new(&Config::default())).unwrap();
         for position in [0.2, 0.8] {
             let target = mouse.screen.entry(Edge::Right, position);
             mouse.commands.send(DeviceCommand::MoveTo(target)).unwrap();

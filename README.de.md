@@ -34,7 +34,7 @@
 - **Verschlüsselt.** Danach nimmt Borderust nur noch gekoppelte Rechner an.
 - **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis.
 - **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
-- **Tastenkürzel.** Wechselt ohne den Rand hin und zurück.
+- **Tastenkürzel.** Eine Kombination deiner Wahl wechselt ohne den Rand hin und zurück. Jeder Rechner kann eine eigene haben.
 - **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein.
 - **Sperrt, weckt und hält wach.** Alle Rechner zusammen sperren, die anderen wach halten, solange du an einem arbeitest, und einen schlafenden über das Netzwerk aufwecken.
 - **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort.

@@ -4,14 +4,18 @@
 
 use std::collections::HashSet;
 
-use crate::{config::SwitchKey, protocol::Key};
+use serde::{Deserialize, Serialize};
+
+use crate::{protocol::Key, tr};
 
 const ESC: Key = Key(1);
 const LEFT_CTRL: Key = Key(29);
 const LEFT_SHIFT: Key = Key(42);
 const RIGHT_SHIFT: Key = Key(54);
 const LEFT_ALT: Key = Key(56);
+#[cfg(test)]
 const SPACE: Key = Key(57);
+#[cfg(test)]
 const SCROLL_LOCK: Key = Key(70);
 const RIGHT_CTRL: Key = Key(97);
 const LEFT_SUPER: Key = Key(125);
@@ -120,6 +124,79 @@ pub fn repeats(key: Key) -> bool {
     !modifiers.contains(&key) && ![56, 58, 69, 70, 100].contains(&key.0)
 }
 
+/// Keys pressed together: any number of modifiers and one more.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Combination {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// The Windows key, called Meta by KDE.
+    pub meta: bool,
+    pub key: u16,
+    /// What the keyboard layout has on this key, as X11 calls it.
+    pub sign: String,
+}
+
+/// Keys that type nothing and that programs rarely use.
+const ALONE: [std::ops::RangeInclusive<u16>; 4] = [59..=68, 70..=70, 87..=88, 183..=194];
+const ALONE_PAUSE: u16 = 119;
+
+impl Combination {
+    /// Without a modifier, most keys are needed for typing. The emergency key
+    /// has to stay what it is.
+    pub fn is_usable(&self) -> bool {
+        let alone = self.key == ALONE_PAUSE || ALONE.iter().any(|keys| keys.contains(&self.key));
+        let emergency = self.key == ESC.0 && self.meta && self.shift;
+        (alone || self.ctrl || self.alt || self.meta) && !emergency
+    }
+
+    fn names<'a>(&self, all: [&'a str; 4]) -> Vec<&'a str> {
+        let chosen = [self.meta, self.ctrl, self.alt, self.shift];
+        let names = all.into_iter().zip(chosen);
+        names.filter_map(|(name, on)| on.then_some(name)).collect()
+    }
+
+    /// The way portals write it.
+    pub fn trigger(&self) -> String {
+        let mut parts = self.names(["LOGO", "CTRL", "ALT", "SHIFT"]);
+        parts.push(&self.sign);
+        parts.join("+")
+    }
+
+    /// The way it is written on the keyboard.
+    pub fn label(&self) -> String {
+        let (ctrl, shift) = (tr!("Strg", "Ctrl"), tr!("Umschalt", "Shift"));
+        let system = if cfg!(windows) { "Win" } else { "Meta" };
+        let mut parts = self.names([system, &ctrl, "Alt", &shift]);
+        let code = self.sign.strip_prefix('U');
+        let letter = code
+            .and_then(|code| u32::from_str_radix(code, 16).ok())
+            .and_then(char::from_u32);
+        let sign = match (&*self.sign, letter) {
+            (_, Some(letter)) => letter.to_uppercase().collect(),
+            ("space", _) => tr!("Leertaste", "Space"),
+            ("Scroll_Lock", _) => tr!("Rollen", "Scroll Lock"),
+            ("Return", _) => tr!("Eingabe", "Enter"),
+            ("BackSpace", _) => tr!("Rücktaste", "Backspace"),
+            ("Prior", _) => tr!("Bild auf", "Page Up"),
+            ("Next", _) => tr!("Bild ab", "Page Down"),
+            ("Home", _) => tr!("Pos1", "Home"),
+            ("End", _) => tr!("Ende", "End"),
+            ("Insert", _) => tr!("Einfg", "Insert"),
+            ("Delete", _) => tr!("Entf", "Delete"),
+            ("Up", _) => "↑".into(),
+            ("Down", _) => "↓".into(),
+            ("Left", _) => "←".into(),
+            ("Right", _) => "→".into(),
+            (sign, _) if sign.len() == 1 => sign.to_uppercase(),
+            (sign, _) => sign.to_owned(),
+        };
+        parts.push(&sign);
+        parts.join("+")
+    }
+}
+
 /// The keys that are down right now, to recognize combinations.
 #[derive(Default)]
 pub struct Held(HashSet<Key>);
@@ -152,13 +229,13 @@ impl Held {
         pressed == ESC && self.any(&SUPER) && self.any(&SHIFT)
     }
 
-    pub fn is_switch(&self, pressed: Key, chosen: SwitchKey) -> bool {
-        match chosen {
-            SwitchKey::Off => false,
-            SwitchKey::SuperShiftSpace => pressed == SPACE && self.any(&SUPER) && self.any(&SHIFT),
-            SwitchKey::CtrlAltSpace => pressed == SPACE && self.any(&CTRL) && self.any(&[LEFT_ALT]),
-            SwitchKey::ScrollLock => pressed == SCROLL_LOCK,
-        }
+    /// Exactly these keys are down, and `pressed` came last.
+    pub fn is(&self, combination: &Combination, pressed: Key) -> bool {
+        pressed.0 == combination.key
+            && self.any(&CTRL) == combination.ctrl
+            && self.any(&[LEFT_ALT]) == combination.alt
+            && self.any(&SHIFT) == combination.shift
+            && self.any(&SUPER) == combination.meta
     }
 }
 
@@ -201,11 +278,45 @@ mod tests {
         assert!(held.update(RIGHT_SUPER, true) && held.update(LEFT_SHIFT, true));
         assert!(!held.update(LEFT_SHIFT, true));
         assert!(held.is_emergency(ESC) && !held.is_emergency(SPACE));
-        assert!(held.is_switch(SPACE, SwitchKey::SuperShiftSpace));
-        assert!(!held.is_switch(SPACE, SwitchKey::CtrlAltSpace));
-        assert!(!held.is_switch(SPACE, SwitchKey::Off));
+        let super_shift_space = Combination {
+            meta: true,
+            shift: true,
+            key: SPACE.0,
+            sign: "space".into(),
+            ..Combination::default()
+        };
+        assert!(held.is(&super_shift_space, SPACE) && !held.is(&super_shift_space, ESC));
+        assert_eq!(super_shift_space.trigger(), "LOGO+SHIFT+space");
+        // One key too many, then one too few.
+        held.update(LEFT_CTRL, true);
+        assert!(!held.is(&super_shift_space, SPACE));
+        held.update(LEFT_CTRL, false);
         held.update(LEFT_SHIFT, false);
-        assert!(!held.is_emergency(ESC));
-        assert!(held.is_switch(SCROLL_LOCK, SwitchKey::ScrollLock));
+        assert!(!held.is_emergency(ESC) && !held.is(&super_shift_space, SPACE));
+    }
+
+    #[test]
+    fn typing_is_no_shortcut() {
+        let key = |key: Key| Combination {
+            key: key.0,
+            ..Combination::default()
+        };
+        assert!(!key(SPACE).is_usable() && key(SCROLL_LOCK).is_usable());
+        let shift = Combination {
+            shift: true,
+            ..key(SPACE)
+        };
+        assert!(!shift.is_usable());
+        let ctrl = Combination {
+            ctrl: true,
+            ..key(SPACE)
+        };
+        assert!(ctrl.is_usable());
+        let emergency = Combination {
+            meta: true,
+            shift: true,
+            ..key(ESC)
+        };
+        assert!(!emergency.is_usable());
     }
 }

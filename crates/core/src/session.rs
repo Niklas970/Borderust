@@ -28,7 +28,9 @@ use crate::{
     device::{self, Mouse, Step, Watch},
     discovery::Discovery,
     identity::{Fingerprint, Identity},
-    journal, lang,
+    journal,
+    keys::Combination,
+    lang,
     link::Port,
     lock,
     meeting::{self, Everyone},
@@ -99,6 +101,8 @@ pub enum Command {
     Arrange(Fingerprint, Edge),
     /// How the own mouse behaves on a peer.
     Feel(Fingerprint, Feel),
+    /// The keys that bring the mouse to a peer, or to the one visited last.
+    Shortcut(Option<Fingerprint>, Option<Combination>),
     Remove(Fingerprint),
     Wake(Fingerprint),
     /// This computer is updating, the others should follow.
@@ -199,6 +203,9 @@ async fn run(
                             peer.feel = feel;
                         }
                     }),
+                    Some(Command::Shortcut(who, keys)) => {
+                        store.change(|config| config.set_shortcut(who, keys));
+                    }
                     Some(Command::Wake(who)) => store.wake(who),
                     Some(Command::UpdateOthers) => store.order(Order::UpdateOthers),
                     Some(Command::Check) => store.check(port),
@@ -420,8 +427,7 @@ impl Job<'_> {
 
     async fn share(&self, port: &Port, identity: &Identity, peers: &[Peer]) -> Result<()> {
         let config = self.store.config();
-        let edges = config.peers.iter().map(|p| p.edge).collect();
-        let watch = Watch::new(edges, &config.settings);
+        let watch = Watch::new(&config);
         let mouse = tokio::select! {
             mouse = self.open_mouse(watch) => mouse?,
             () = self.stop.notified() => return Ok(()),

@@ -95,6 +95,7 @@ impl Computer {
                 address: "127.0.0.1:1".parse().unwrap(),
                 mac: None,
                 feel: Feel::default(),
+                shortcut: None,
             });
         }
         let trusted = peers.iter().map(|(peer, _)| peer.fingerprint()).collect();

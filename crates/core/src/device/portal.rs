@@ -41,9 +41,8 @@ use tokio::{
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
-    config::SwitchKey,
     desktop_entry, journal,
-    keys::Held,
+    keys::{Combination, Held},
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
     tr,
@@ -143,7 +142,7 @@ async fn run(
     let mut zones_changed = pin!(portal.receive_zones_changed().await?);
     capture.enable().await?;
     let (switch_in, mut switch) = unbounded_channel();
-    let mut shortcut = Shortcut::start(&bus, capture.watch.switch_key, &switch_in);
+    let mut shortcuts = Shortcuts::start(&bus, &capture.watch, &switch_in);
 
     loop {
         let pushed_until = capture.pushing.as_ref().map(|push| push.until);
@@ -173,11 +172,10 @@ async fn run(
                     events.send(CaptureEvent::Crossed { edge, position })?;
                 }
             }
-            Some(()) = switch.recv() => {
+            Some(edge) = switch.recv() => {
                 // While the mouse is away, its keys arrive below instead.
-                if capture.active.is_none() && let Some(point) = capture.way_out() {
-                    capture.called = true;
-                    control.execute(&DeviceCommand::MoveTo(point))?;
+                if capture.active.is_none() {
+                    call(capture, control, edge)?;
                 }
             }
             Some(signal) = deactivated.next() => {
@@ -209,6 +207,9 @@ async fn run(
                     Some(CaptureEvent::Stopped) => {
                         capture.release(None).await?;
                         events.send(CaptureEvent::Stopped)?;
+                        if let Some(edge) = capture.next.take() {
+                            call(capture, control, Some(edge))?;
+                        }
                     }
                     Some(event) if capture.pushing.is_some() => capture.pushed(&event).await?,
                     Some(event) => events.send(event)?,
@@ -222,9 +223,9 @@ async fn run(
             command = commands.recv() => match command {
                 Some(DeviceCommand::Release { at }) => capture.release(at).await?,
                 Some(DeviceCommand::Watch(watch)) => {
-                    if watch.switch_key != capture.watch.switch_key {
-                        shortcut.abort();
-                        shortcut = Shortcut::start(&bus, watch.switch_key, &switch_in);
+                    if watch.shortcuts != capture.watch.shortcuts {
+                        shortcuts.abort();
+                        shortcuts = Shortcuts::start(&bus, &watch, &switch_in);
                     }
                     let moved = watch.edges != capture.watch.edges;
                     capture.watch = watch;
@@ -238,6 +239,15 @@ async fn run(
             },
         }
     }
+}
+
+/// Sends the mouse to the peer at `edge` or to the one visited last.
+fn call(capture: &mut Capture, control: &mut Control, edge: Option<Edge>) -> Result<()> {
+    if let Some(point) = capture.way_out(edge) {
+        capture.called = true;
+        control.execute(&DeviceCommand::MoveTo(point))?;
+    }
+    Ok(())
 }
 
 async fn libei(fd: OwnedFd, kind: ContextType) -> Result<(Connection, EiConvertEventStream)> {
@@ -256,20 +266,21 @@ struct Push {
     pulled: f32,
 }
 
-/// Asks the desktop for the switch key.
-struct Shortcut;
+/// Asks the desktop for the shortcuts.
+struct Shortcuts;
 
-impl Shortcut {
+impl Shortcuts {
     /// Reports every use until the task is aborted.
     fn start(
         bus: &zbus::Connection,
-        key: SwitchKey,
-        used: &UnboundedSender<()>,
+        watch: &Watch,
+        used: &UnboundedSender<Option<Edge>>,
     ) -> tokio::task::JoinHandle<()> {
         let (bus, used) = (bus.clone(), used.clone());
+        let wanted = watch.shortcuts.clone();
         tokio::spawn(async move {
             // Without the portal, or if the user declines, the edge still works.
-            if let Err(error) = Self::listen(bus, key, used).await {
+            if let Err(error) = Self::listen(bus, &wanted, used).await {
                 journal::note(format!("{error:#}"));
             }
         })
@@ -277,26 +288,45 @@ impl Shortcut {
 
     async fn listen(
         bus: zbus::Connection,
-        key: SwitchKey,
-        used: UnboundedSender<()>,
+        wanted: &[(Combination, Option<Edge>)],
+        used: UnboundedSender<Option<Edge>>,
     ) -> Result<()> {
-        let trigger = match key {
-            SwitchKey::Off => return Ok(()),
-            SwitchKey::SuperShiftSpace => "LOGO+SHIFT+space",
-            SwitchKey::CtrlAltSpace => "CTRL+ALT+space",
-            SwitchKey::ScrollLock => "Scroll_Lock",
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        // The desktop remembers the keys of every name, so other keys need
+        // another name.
+        let name = |keys: &Combination, edge: Option<Edge>| match edge {
+            None => format!("switch {}", keys.trigger()),
+            Some(edge) => format!("{edge:?} {}", keys.trigger()),
         };
+        let shortcuts: Vec<_> = wanted
+            .iter()
+            .map(|(keys, edge)| {
+                let description = match edge {
+                    None => tr!("Maus zum anderen Rechner", "Mouse to the other computer"),
+                    Some(Edge::Left) => tr!("Maus nach links", "Mouse to the left"),
+                    Some(Edge::Right) => tr!("Maus nach rechts", "Mouse to the right"),
+                    Some(Edge::Top) => tr!("Maus nach oben", "Mouse to the top"),
+                    Some(Edge::Bottom) => tr!("Maus nach unten", "Mouse to the bottom"),
+                };
+                let trigger = keys.trigger();
+                NewShortcut::new(name(keys, *edge), description).preferred_trigger(&*trigger)
+            })
+            .collect();
         let portal = GlobalShortcuts::with_connection(bus).await?;
         let mut activated = pin!(portal.receive_activated().await?);
         let session = portal.create_session(Default::default()).await?;
-        let description = tr!("Maus zum anderen Rechner", "Mouse to the other computer");
-        let shortcut = NewShortcut::new("switch", description).preferred_trigger(trigger);
         portal
-            .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
+            .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
             .await?
             .response()?;
-        while activated.next().await.is_some() {
-            used.send(())?;
+        while let Some(signal) = activated.next().await {
+            let id = signal.shortcut_id();
+            let known = wanted.iter().find(|(keys, edge)| name(keys, *edge) == id);
+            if let Some((_, edge)) = known {
+                used.send(*edge)?;
+            }
         }
         Ok(())
     }
@@ -314,7 +344,9 @@ struct Capture {
     /// Identifies the running visit.
     active: Option<u32>,
     pushing: Option<Push>,
-    /// The switch key sent the mouse to the edge.
+    /// Where the mouse goes once it is back, because a shortcut said so.
+    next: Option<Edge>,
+    /// A shortcut sent the mouse to the edge.
     called: bool,
     last_edge: Option<Edge>,
     held: Held,
@@ -347,6 +379,7 @@ impl Capture {
             screen,
             active: None,
             pushing: None,
+            next: None,
             called: false,
             last_edge: None,
             held: Held::default(),
@@ -447,8 +480,10 @@ impl Capture {
     }
 
     /// A place beyond the edge, so the pointer hits its barrier.
-    fn way_out(&self) -> Option<Point> {
-        let last = self.last_edge.filter(|e| self.watch.edges.contains(e));
+    fn way_out(&self, wish: Option<Edge>) -> Option<Point> {
+        let last = wish
+            .or(self.last_edge)
+            .filter(|e| self.watch.edges.contains(e));
         let edge = last.or(self.watch.edges.first().copied())?;
         let inside = self.screen.entry(edge, 0.5);
         let (dx, dy) = match edge {
@@ -543,7 +578,9 @@ impl Capture {
                 let key = Key(event.key.try_into()?);
                 let pressed = event.state == KeyState::Press;
                 let is_new = self.held.update(key, pressed);
-                if pressed && is_new && self.held.is_switch(key, self.watch.switch_key) {
+                let shortcut = self.watch.shortcut(&self.held, key);
+                if let (true, true, Some(edge)) = (pressed, is_new, shortcut) {
+                    self.next = edge.filter(|_| edge != self.last_edge);
                     Some(CaptureEvent::Stopped)
                 } else {
                     self.watch

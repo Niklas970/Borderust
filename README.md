@@ -34,7 +34,7 @@
 - **Encrypted.** From then on Borderust accepts only paired computers.
 - **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches.
 - **No switching by accident.** Set a delay at the edge, lock the corners, or let fullscreen games keep the mouse (Windows).
-- **Keyboard shortcut.** Switches back and forth without the edge.
+- **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own.
 - **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer.
 - **Locks, wakes and keeps awake.** Lock all computers together, keep the others awake while you work on one, and wake a sleeping one over the network.
 - **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.
@@ -51,7 +51,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top"><img src="assets/away.png" alt="Several computers"><br><b>Several computers</b><br>One on each side, here in the light look.</td>
-    <td width="50%" valign="top"><img src="assets/settings.png" alt="Settings"><br><b>Settings</b><br>Speed, edge, shortcut, clipboard, look and more.</td>
+    <td width="50%" valign="top"><img src="assets/settings.png" alt="Settings"><br><b>Settings</b><br>Edge, shortcut, clipboard, look and more.</td>
   </tr>
 </table>
 

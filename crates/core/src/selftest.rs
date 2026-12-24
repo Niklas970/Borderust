@@ -230,6 +230,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
             feel: Feel::default(),
+            shortcut: None,
         };
         let computer = |state| Computer {
             fingerprint: peer.fingerprint,

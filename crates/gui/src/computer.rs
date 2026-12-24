@@ -63,7 +63,7 @@ pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message>
     });
     let mut body = column![line].spacing(12);
     if let (true, Some(peer)) = (open, window.config.peer(who)) {
-        body = body.push(options(peer, window.removing == Some(who)));
+        body = body.push(options(window, peer, window.removing == Some(who)));
     }
     container(body)
         .padding([8, 12])
@@ -71,7 +71,7 @@ pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message>
         .into()
 }
 
-fn options<'a>(peer: &Peer, removing: bool) -> Element<'a, Message> {
+fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Message> {
     let (who, feel) = (peer.fingerprint, peer.feel);
     let speed = slider(SPEEDS, feel.speed, move |speed| {
         Message::DraftFeel(who, Feel { speed, ..feel })
@@ -111,6 +111,16 @@ fn options<'a>(peer: &Peer, removing: bool) -> Element<'a, Message> {
             speed,
         ),
         scroll,
+        settings::shortcut(
+            window,
+            Some(who),
+            tr!("Tastenkürzel", "Keyboard shortcut"),
+            tr!(
+                "Bringt die Maus direkt dorthin und zurück.",
+                "Brings the mouse straight there and back."
+            ),
+            peer.shortcut.as_ref(),
+        ),
         end,
     ]
     .spacing(12)

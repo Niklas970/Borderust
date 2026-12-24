@@ -3,7 +3,9 @@
 use std::fmt;
 
 use borderust_core::{
-    config::{Language, Settings, SwitchKey},
+    config::{Language, Settings},
+    identity::Fingerprint,
+    keys::Combination,
     lang,
     session::Command,
     tr,
@@ -65,7 +67,7 @@ fn name((_, german, english): Name) -> String {
 pub fn view(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
     let content = match window.area {
-        Area::Switching => switching(settings),
+        Area::Switching => switching(window),
         Area::Sharing => sharing(settings),
         Area::Looks => looks(settings),
         Area::Program => column![updates(window), program(window)].spacing(14).into(),
@@ -162,22 +164,43 @@ fn list<'a, T: Clone + PartialEq + 'a>(
     .into()
 }
 
-fn switching(settings: &Settings) -> Element<'_, Message> {
-    let (delay, corner) = (settings.edge_delay_ms, settings.corner);
-    let key = |value, label: String| Choice { value, label };
-    let system = if cfg!(windows) { "Win" } else { "Meta" };
-    let keys = vec![
-        key(SwitchKey::Off, tr!("Aus", "Off")),
-        key(
-            SwitchKey::SuperShiftSpace,
-            tr!("{system}+Umschalt+Leertaste", "{system}+Shift+Space"),
-        ),
-        key(
-            SwitchKey::CtrlAltSpace,
-            tr!("Strg+Alt+Leertaste", "Ctrl+Alt+Space"),
-        ),
-        key(SwitchKey::ScrollLock, tr!("Rollen", "Scroll Lock")),
+/// A shortcut that can be changed by pressing another one.
+pub fn shortcut<'a>(
+    window: &Window,
+    who: Option<Fingerprint>,
+    label: String,
+    hint: String,
+    now: Option<&Combination>,
+) -> Element<'a, Message> {
+    let recording = window.recording == Some(who);
+    let hint = if recording {
+        tr!(
+            "Drück die neuen Tasten, oder Esc zum Abbrechen.",
+            "Press the new keys, or Esc to cancel."
+        )
+    } else {
+        hint
+    };
+    let name = match now {
+        _ if recording => tr!("Tasten drücken …", "Press keys …"),
+        Some(keys) => keys.label(),
+        None => tr!("Festlegen", "Set"),
+    };
+    let record = Message::Record((!recording).then_some(who));
+    let mut line = row![
+        described(label, hint),
+        small_button(name, record).style(style::tab(recording)),
     ];
+    if now.is_some() && !recording {
+        let clear = Message::Send(Command::Shortcut(who, None));
+        line = line.push(small_button(tr!("Aus", "Off"), clear));
+    }
+    line.spacing(8).align_y(Alignment::Center).into()
+}
+
+fn switching(window: &Window) -> Element<'_, Message> {
+    let settings = &window.config.settings;
+    let (delay, corner) = (settings.edge_delay_ms, settings.corner);
     let mut body = column![
         sliding(
             tr!("Am Rand warten", "Wait at the edge"),
@@ -207,15 +230,15 @@ fn switching(settings: &Settings) -> Element<'_, Message> {
             .on_release(Message::Save)
             .style(style::slide),
         ),
-        list(
+        shortcut(
+            window,
+            None,
             tr!("Tastenkürzel", "Keyboard shortcut"),
             tr!(
                 "Wechselt ohne den Rand hin und zurück.",
                 "Switches back and forth without the edge."
             ),
-            keys,
-            &settings.switch_key,
-            |key| change(settings, |s| s.switch_key = key),
+            settings.switch_key.as_ref(),
         ),
     ];
     if cfg!(windows) {

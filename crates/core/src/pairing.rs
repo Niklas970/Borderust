@@ -128,6 +128,7 @@ pub async fn pair(
         address: link.address,
         mac: None,
         feel: Feel::default(),
+        shortcut: None,
     };
     // Closing right away could swallow our confirmation.
     link.sender.finish().await;
