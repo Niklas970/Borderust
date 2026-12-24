@@ -45,7 +45,7 @@ use crate::{
     desktop_entry, journal,
     keys::{Combination, Held, in_mask},
     protocol::{Button, Edge, Key},
-    screen::{Point, Rect, Screen},
+    screen::{Point, Rect, Screen, Segment},
     tr,
 };
 
@@ -159,9 +159,13 @@ async fn run(
                     continue;
                 };
                 let corner = capture.watch.corner.into();
+                let passable = signal.cursor_position().is_none_or(|(x, y)| {
+                    let (x, y) = (x.into(), y.into());
+                    capture.screen.leads_out(edge, Point { x, y })
+                });
                 if std::mem::take(&mut capture.called) {
                     capture.cross(edge, position, &events)?;
-                } else if capture.screen.in_corner(edge, position, corner) {
+                } else if !passable || capture.screen.in_corner(edge, position, corner) {
                     capture.release(None).await?;
                 } else {
                     let ask = capture.watch.hold_key != HoldKey::None;
@@ -242,7 +246,8 @@ async fn run(
                         shortcuts.abort();
                         shortcuts = Shortcuts::start(&bus, &watch, &switch_in);
                     }
-                    let moved = watch.edges != capture.watch.edges;
+                    let moved = watch.edges != capture.watch.edges
+                        || watch.passages != capture.watch.passages;
                     capture.watch = watch;
                     if moved {
                         capture.watch_edges().await?;
@@ -386,7 +391,7 @@ impl Capture {
                 "Lesen von Maus und Tastatur nicht erlaubt",
                 "Reading mouse and keyboard was not allowed"
             ))?;
-        let (screen, barriers) = Self::set_barriers(&portal, &session, &watch.edges).await?;
+        let (screen, barriers) = Self::set_barriers(&portal, &session, &watch).await?;
         let fd = portal.connect_to_eis(&session, Default::default()).await?;
         let (connection, events) = libei(fd, ContextType::Receiver).await?;
         Ok(Self {
@@ -430,7 +435,7 @@ impl Capture {
     async fn set_barriers(
         portal: &InputCapture,
         session: &Session<InputCapture>,
-        edges: &[Edge],
+        watch: &Watch,
     ) -> Result<(Screen, Vec<(BarrierID, Edge)>)> {
         let zones = portal.zones(session, Default::default()).await?;
         let zones = zones.response()?;
@@ -446,10 +451,11 @@ impl Capture {
                 })
             })
             .collect::<Result<_>>()?;
-        let screen = Screen::new(monitors)?;
-        let lines = edges.iter().flat_map(|edge| {
-            let monitors = screen.outermost(*edge);
-            monitors.map(|monitor| (*edge, barrier_line(monitor, *edge)))
+        let screen = Screen::new(monitors)?.with_passages(&watch.passages);
+        let lines = watch.edges.iter().flat_map(|edge| {
+            let segments = screen.segments(*edge);
+            let line = |segment| (*edge, barrier_line(&segment, *edge));
+            segments.into_iter().map(line).collect::<Vec<_>>()
         });
         let lines: Vec<_> = (1..).filter_map(BarrierID::new).zip(lines).collect();
         let barriers: Vec<_> = lines
@@ -474,7 +480,7 @@ impl Capture {
 
     async fn watch_edges(&mut self) -> Result<()> {
         (self.screen, self.barriers) =
-            Self::set_barriers(&self.portal, &self.session, &self.watch.edges).await?;
+            Self::set_barriers(&self.portal, &self.session, &self.watch).await?;
         Ok(())
     }
 
@@ -649,17 +655,20 @@ impl Capture {
     }
 }
 
-/// The line the pointer must hit, covering the whole side of the monitor. The
-/// portal counts lines between pixels, so right and bottom lie one past the
+/// The line the pointer must hit, covering the whole side of the monitor. KDE
+/// refuses anything shorter, even if only a part leads to the peer. The portal counts lines between pixels, so right and bottom lie one past the
 /// last pixel.
-fn barrier_line(monitor: &Rect, edge: Edge) -> (i32, i32, i32, i32) {
-    let (left, top) = (monitor.x, monitor.y);
-    let (right, bottom) = (left + monitor.width - 1, top + monitor.height - 1);
+fn barrier_line(segment: &Segment, edge: Edge) -> (i32, i32, i32, i32) {
+    let (line, first, last) = (
+        segment.line as i32,
+        segment.ends.0 as i32,
+        segment.ends.1 as i32,
+    );
     match edge {
-        Edge::Left => (left, top, left, bottom),
-        Edge::Right => (right + 1, top, right + 1, bottom),
-        Edge::Top => (left, top, right, top),
-        Edge::Bottom => (left, bottom + 1, right, bottom + 1),
+        Edge::Left => (line, first, line, last),
+        Edge::Right => (line + 1, first, line + 1, last),
+        Edge::Top => (first, line, last, line),
+        Edge::Bottom => (first, line + 1, last, line + 1),
     }
 }
 
@@ -856,6 +865,7 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::Passage;
 
     #[test]
     fn barriers_enclose_the_monitor() {
@@ -865,12 +875,18 @@ mod tests {
             width: 1920,
             height: 1080,
         };
-        assert_eq!(barrier_line(&monitor, Edge::Left), (100, 50, 100, 1129));
-        assert_eq!(barrier_line(&monitor, Edge::Right), (2020, 50, 2020, 1129));
-        assert_eq!(barrier_line(&monitor, Edge::Top), (100, 50, 2019, 50));
-        assert_eq!(
-            barrier_line(&monitor, Edge::Bottom),
-            (100, 1130, 2019, 1130)
-        );
+        let passage = Passage {
+            start: 0.2,
+            end: 0.4,
+            monitor,
+        };
+        let edges = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+        let screen = Screen::new(vec![monitor]).unwrap();
+        let screen = screen.with_passages(&edges.map(|edge| (edge, passage)));
+        let barrier_line = |edge| super::barrier_line(&screen.segments(edge)[0], edge);
+        assert_eq!(barrier_line(Edge::Left), (100, 50, 100, 1129));
+        assert_eq!(barrier_line(Edge::Right), (2020, 50, 2020, 1129));
+        assert_eq!(barrier_line(Edge::Top), (100, 50, 2019, 50));
+        assert_eq!(barrier_line(Edge::Bottom), (100, 1130, 2019, 1130));
     }
 }

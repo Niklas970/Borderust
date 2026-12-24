@@ -2,10 +2,11 @@
 //! one it controls. Other computers can be dragged to another side.
 
 use borderust_core::{
+    config::Config,
     engine::Place,
     identity::Fingerprint,
     protocol::Edge,
-    screen::Rect,
+    screen::{Passage, Rect},
     session::Command,
     share::{LinkState, Overview},
     tr,
@@ -39,6 +40,7 @@ const UNKNOWN: Rect = Rect {
 
 pub struct Desk<'a> {
     pub overview: &'a Overview,
+    pub config: &'a Config,
 }
 
 /// One computer with all its screens.
@@ -244,7 +246,11 @@ impl canvas::Program<Message> for Desk<'_> {
             if computer.state == LinkState::Linked && !here {
                 let (now, edge) = (self.overview.place, computer.edge);
                 let used = now == Place::Away(edge) || now == Place::Visited(edge);
-                draw_way(&mut frame, groups[0].area, edge, used);
+                // While its values are being changed, the config is ahead.
+                let passage = self.config.peer(computer.fingerprint);
+                let passage = passage.and_then(|peer| peer.passage);
+                let own = groups[0].way(edge, passage);
+                draw_way(&mut frame, own, edge, used);
             }
         }
         // Above all others.
@@ -296,6 +302,27 @@ impl Group<'_> {
         self.who.is_some_and(|(own, _)| own == who)
     }
 
+    /// The part of its screens from which the mouse goes over.
+    fn way(&self, edge: Edge, passage: Option<Passage>) -> Rectangle {
+        let Some(passage) = passage.filter(|p| self.monitors.contains(&p.monitor)) else {
+            return self.area;
+        };
+        let area = self.place(&passage.monitor);
+        let (start, long) = (passage.start, passage.end - passage.start);
+        match edge {
+            Edge::Left | Edge::Right => Rectangle {
+                y: area.y + start * area.height,
+                height: long * area.height,
+                ..area
+            },
+            Edge::Top | Edge::Bottom => Rectangle {
+                x: area.x + start * area.width,
+                width: long * area.width,
+                ..area
+            },
+        }
+    }
+
     /// Where one of its screens is drawn.
     fn place(&self, monitor: &Rect) -> Rectangle {
         let origin = bounds(self.monitors).position();
@@ -345,6 +372,9 @@ impl Group<'_> {
         };
         let main = self.place(main);
         let middle = main.center();
+        if main.width < 60.0 || main.height < 30.0 {
+            return;
+        }
         let letters = (main.height / 9.0).clamp(12.0, 20.0);
         let above = if self.pointer { letters } else { 0.0 };
         frame.fill_text(Text {
@@ -488,6 +518,7 @@ mod tests {
         for count in 0..=Edge::ALL.len() {
             let overview = overview(&Edge::ALL[..count]);
             let desk = Desk {
+                config: &Config::default(),
                 overview: &overview,
             };
             let groups = desk.groups(AREA);
@@ -504,6 +535,7 @@ mod tests {
     fn dropping_picks_the_nearest_side() {
         let overview = overview(&[Edge::Right]);
         let desk = Desk {
+            config: &Config::default(),
             overview: &overview,
         };
         let groups = desk.groups(AREA);

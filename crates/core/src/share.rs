@@ -596,6 +596,7 @@ impl<W: FnMut(Event)> Share<W> {
     }
 
     async fn configure(&mut self, config: Config) {
+        self.engine.set_passages(config.passages());
         self.engine.feels = config.peers.iter().map(|p| (p.edge, p.feel)).collect();
         // Everyone leaves the old place before anyone takes a new one.
         let mut moved = vec![];

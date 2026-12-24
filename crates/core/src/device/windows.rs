@@ -331,7 +331,8 @@ impl Hook {
             .or(self.last_edge.get())
             .filter(|e| watch.edges.contains(e));
         if let (Some(edge), Some(at)) = (last.or(watch.edges.first().copied()), cursor()) {
-            let position = self.screen.borrow().position(edge, point(at));
+            let screen = self.screen.borrow().with_passages(&watch.passages);
+            let position = screen.position(edge, point(at));
             self.capture(edge, position, at);
         }
     }
@@ -382,7 +383,7 @@ impl Hook {
         };
         let watch = self.shared.watch();
         let crossing = {
-            let screen = self.screen.borrow();
+            let screen = self.screen.borrow().with_passages(&watch.passages);
             let at = |edge| screen.crossing(point(from), point(to), edge, 0.0);
             watch
                 .edges
