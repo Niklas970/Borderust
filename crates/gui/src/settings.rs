@@ -16,13 +16,34 @@ use iced::{
 
 use crate::{
     style::{self, BOLD, Name},
-    window::{Message, Page, Updates, Window, card, section, small_button},
+    window::{Message, Page, Updates, Window, card, small_button},
 };
 
 const LONGEST_DELAY_MS: u16 = 1000;
 const DELAY_STEP_MS: u16 = 50;
 const LARGEST_CORNER: u16 = 200;
 const CORNER_STEP: u16 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    Switching,
+    Sharing,
+    Looks,
+    Program,
+}
+
+impl Area {
+    const ALL: [Self; 4] = [Self::Switching, Self::Sharing, Self::Looks, Self::Program];
+
+    fn name(self) -> String {
+        match self {
+            Self::Switching => tr!("Wechsel", "Switching"),
+            Self::Sharing => tr!("Teilen", "Sharing"),
+            Self::Looks => tr!("Aussehen", "Look"),
+            Self::Program => tr!("Programm", "Program"),
+        }
+    }
+}
 
 /// Something to choose from a list.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,17 +64,29 @@ fn name((_, german, english): Name) -> String {
 
 pub fn view(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
-    let list = column![
-        updates(window),
-        switching(settings),
-        sharing(settings),
-        looks(settings),
-        program(window),
+    let content = match window.area {
+        Area::Switching => switching(settings),
+        Area::Sharing => sharing(settings),
+        Area::Looks => looks(settings),
+        Area::Program => column![updates(window), program(window)].spacing(14).into(),
+    };
+    // Room for the scroll bar.
+    let content = container(content).padding(iced::Padding::ZERO.right(14));
+    let tabs = Area::ALL.map(|area| {
+        let label = text(area.name()).size(13).font(BOLD).center();
+        button(label.width(Length::Fill))
+            .width(Length::Fill)
+            .padding([8, 4])
+            .style(style::tab(area == window.area))
+            .on_press(Message::Area(area))
+            .into()
+    });
+    column![
+        row(tabs).spacing(8),
+        scrollable(content).height(Length::Fill)
     ]
     .spacing(14)
-    // Room for the scroll bar.
-    .padding(iced::Padding::ZERO.right(14));
-    scrollable(list).height(Length::Fill).into()
+    .into()
 }
 
 fn change(settings: &Settings, change: impl FnOnce(&mut Settings)) -> Message {
@@ -146,7 +179,6 @@ fn switching(settings: &Settings) -> Element<'_, Message> {
         key(SwitchKey::ScrollLock, tr!("Rollen", "Scroll Lock")),
     ];
     let mut body = column![
-        section(tr!("WECHSEL", "SWITCHING")),
         sliding(
             tr!("Am Rand warten", "Wait at the edge"),
             if delay == 0 {
@@ -211,7 +243,6 @@ fn switching(settings: &Settings) -> Element<'_, Message> {
 
 fn sharing(settings: &Settings) -> Element<'_, Message> {
     let mut body = column![
-        section(tr!("GEMEINSAM NUTZEN", "SHARING")),
         switch(
             tr!("Tastatur", "Keyboard"),
             tr!(
@@ -284,7 +315,6 @@ fn looks(settings: &Settings) -> Element<'_, Message> {
     let others = style::ACCENTS.map(|((key, _, _), color)| sample(key, color));
     let samples = row([own].into_iter().chain(others)).spacing(8);
     card(column![
-        section(tr!("AUSSEHEN UND SPRACHE", "LOOK AND LANGUAGE")),
         list(
             tr!("Design", "Look"),
             String::new(),
@@ -310,7 +340,6 @@ fn looks(settings: &Settings) -> Element<'_, Message> {
 fn program(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
     card(column![
-        section(tr!("PROGRAMM", "PROGRAM")),
         switch(
             tr!("Beim Anmelden starten", "Start when signing in"),
             tr!(
