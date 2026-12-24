@@ -29,6 +29,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     desk::Desk,
     frame, settings,
+    shell::State,
     style::{self, BOLD},
 };
 
@@ -206,6 +207,32 @@ impl Window {
         Task::perform(work, move |answer| {
             Message::Checked(quietly, answer.map_err(|error| format!("{error:#}")))
         })
+    }
+
+    /// For the tray.
+    pub fn state(&self) -> State {
+        let connected = |o: &Overview| o.computers.iter().any(|c| c.state == LinkState::Linked);
+        let (title, connected) = match &self.status {
+            Status::Sharing(overview) => (headline(overview).0, connected(overview)),
+            Status::Paused => (tr!("Pausiert", "Paused"), false),
+            Status::Failed(_) => (tr!("Das hat nicht geklappt", "That did not work"), false),
+            Status::Preparing { .. } => (tr!("Einen Moment …", "One moment …"), false),
+            _ => (tr!("Nicht gekoppelt", "Not paired"), false),
+        };
+        State {
+            title,
+            connected,
+            paused: self.status == Status::Paused,
+            can_pause: matches!(self.status, Status::Sharing(_) | Status::Paused),
+        }
+    }
+
+    pub fn pause_or_resume(&self) {
+        match self.status {
+            Status::Sharing(_) => self.send(Command::Pause),
+            Status::Paused => self.send(Command::Start),
+            _ => {}
+        }
     }
 
     fn send(&self, command: Command) {
@@ -892,6 +919,29 @@ mod tests {
             click(&mut window, label);
             assert_eq!(commands.try_recv(), Ok(command), "{label}");
         }
+    }
+
+    #[test]
+    fn the_tray_shows_the_state_and_pauses() {
+        let (mut window, mut commands) = window();
+        assert!(!window.state().can_pause);
+        window.pause_or_resume();
+        assert!(commands.try_recv().is_err());
+
+        show(&mut window, sharing(Place::Home, vec![away()]));
+        assert!(!window.state().connected);
+        let computers = vec![computer(PEER, Edge::Left)];
+        show(&mut window, sharing(Place::Home, computers));
+        let state = window.state();
+        assert!(state.connected && state.can_pause && !state.paused);
+        assert_eq!(state.title, "Verbunden mit wohnzimmer");
+        window.pause_or_resume();
+        assert_eq!(commands.try_recv(), Ok(Command::Pause));
+
+        show(&mut window, Status::Paused);
+        assert!(window.state().paused && !window.state().connected);
+        window.pause_or_resume();
+        assert_eq!(commands.try_recv(), Ok(Command::Start));
     }
 
     #[test]

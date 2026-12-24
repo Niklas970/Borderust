@@ -123,6 +123,7 @@ fn main() -> Result<()> {
                 open: None,
                 hold: frame::Hold::default(),
                 tray: Tray::new(wishes.clone(), options.hidden),
+                shown: shell::State::default(),
                 next: next.clone(),
             };
             if !cfg!(debug_assertions) {
@@ -173,6 +174,8 @@ struct App {
     /// Missing on desktops without a tray. Then closing the window ends the
     /// program.
     tray: Option<Tray>,
+    /// What the tray shows.
+    shown: shell::State,
     /// What to start once this program has ended.
     next: Arc<Mutex<Option<Next>>>,
 }
@@ -261,6 +264,10 @@ impl App {
                 }
             }),
             Event::Wish(Wish::Show) => self.show(),
+            Event::Wish(Wish::Pause) => {
+                self.window.pause_or_resume();
+                Task::none()
+            }
             Event::Wish(Wish::Quit) => iced::exit(),
             Event::Wish(Wish::Update) => self.window.look_for_update(true).map(Event::Window),
             Event::Closed(id) => {
@@ -279,10 +286,15 @@ impl App {
                 iced::exit()
             }
             Event::Window(message) => {
+                // The language is part of the settings.
                 let is_config = matches!(message, Message::Status(Status::Config(_)));
                 let task = self.window.update(message);
-                if let (true, Some(tray)) = (is_config, &self.tray) {
-                    tray.refresh();
+                let state = self.window.state();
+                if let Some(tray) = &self.tray
+                    && (is_config || state != self.shown)
+                {
+                    tray.show(state.clone());
+                    self.shown = state;
                 }
                 task.map(Event::Window)
             }
