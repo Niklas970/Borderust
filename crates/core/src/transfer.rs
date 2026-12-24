@@ -1,32 +1,78 @@
 //! Carries clipboard content over a link, each piece on a stream of its own.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncWriteExt, copy},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::Notify,
 };
 
-use crate::{clipboard::Content, link::Channel, protocol};
+use crate::{clipboard::Content, link::Channel, protocol, tr};
 
 const MAX_TEXT: u64 = 16 << 20;
 const MAX_IMAGE: u64 = 128 << 20;
-/// All files together. More would block the network for too long.
-pub const MAX_FILES: u64 = 256 << 20;
-const MAX_FILE_COUNT: usize = 50;
+/// Files and folders together.
+const MAX_ENTRIES: usize = 100_000;
+/// How many received copies stay on the disk. A paste may still be reading.
+const KEPT: u32 = 3;
 
-/// Comes first and announces the bytes that follow.
+/// Comes first and announces what follows.
 #[derive(Serialize, Deserialize)]
 enum Header {
     Text(u64),
     Image(u64),
-    Files(Vec<(String, u64)>),
+    /// How many entries, and the size of all files together.
+    Files(u32, u64),
 }
 
-pub async fn send(channel: &Channel, content: &Content) -> Result<()> {
+/// Comes before each file. Paths start at the copied file or folder and are
+/// divided by slashes.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Entry {
+    Folder(String),
+    File(String, u64),
+}
+
+/// How far a transfer of files is. Both counts are 0 while there is none.
+#[derive(Debug, Default)]
+pub struct Progress {
+    done: AtomicU64,
+    total: AtomicU64,
+    cancel: Notify,
+}
+
+impl Progress {
+    /// Bytes done and in total.
+    pub fn now(&self) -> Option<(u64, u64)> {
+        let total = self.total.load(Ordering::Relaxed);
+        (total > 0).then(|| (self.done.load(Ordering::Relaxed), total))
+    }
+
+    /// Ends what is being received.
+    pub fn cancel(&self) {
+        self.cancel.notify_waiters();
+    }
+
+    fn start(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+}
+
+/// Nothing larger than `limit` bytes leaves this computer as files.
+pub async fn send(
+    channel: &Channel,
+    content: &Content,
+    limit: u64,
+    progress: &Progress,
+) -> Result<()> {
     match content {
         Content::Text(text) => {
             let size = text.len() as u64;
@@ -42,64 +88,148 @@ pub async fn send(channel: &Channel, content: &Content) -> Result<()> {
             stream.write_all(png).await?;
             stream.finish()?;
         }
-        Content::Files(paths) => send_files(channel, paths).await?,
+        Content::Files(paths) => {
+            let sent = send_files(channel, paths.clone(), limit, progress).await;
+            progress.start(0);
+            sent?;
+        }
     }
     Ok(())
 }
 
-async fn send_files(channel: &Channel, paths: &[PathBuf]) -> Result<()> {
-    ensure!(paths.len() <= MAX_FILE_COUNT, "too many files");
-    let (mut list, mut files) = (vec![], vec![]);
-    for path in paths {
-        let file = fs::File::open(path).await?;
-        let info = file.metadata().await?;
-        ensure!(info.is_file(), "folders are not supported");
-        let name = path.file_name().and_then(|name| name.to_str());
-        list.push((name.context("unreadable name")?.to_owned(), info.len()));
-        files.push(file);
-    }
-    check(&list)?;
-    let sizes: Vec<_> = list.iter().map(|(_, size)| *size).collect();
-    let mut stream = open(channel, &Header::Files(list)).await?;
-    for (file, size) in files.into_iter().zip(sizes) {
+async fn send_files(
+    channel: &Channel,
+    paths: Vec<PathBuf>,
+    limit: u64,
+    progress: &Progress,
+) -> Result<()> {
+    let (list, total) = tokio::task::spawn_blocking(move || list(&paths, limit)).await??;
+    let header = Header::Files(list.len().try_into()?, total);
+    let mut stream = open(channel, &header).await?;
+    progress.start(total);
+    for (path, entry) in list {
+        write_part(&mut stream, &entry).await?;
+        let Entry::File(_, size) = entry else {
+            continue;
+        };
+        let file = fs::File::open(&path).await;
+        let mut file = file.with_context(|| path.display().to_string())?;
         // The file may be growing right now.
-        let sent = copy(&mut file.take(size), &mut stream).await?;
-        ensure!(sent == size, "the file changed");
+        carry(&mut file, &mut stream, size, progress)
+            .await
+            .context(tr!("Kopieren abgebrochen", "Copying was cancelled"))?;
     }
     stream.finish()?;
     Ok(())
 }
 
+/// Everything that belongs to `paths`, and its size.
+fn list(paths: &[PathBuf], limit: u64) -> Result<(Vec<(PathBuf, Entry)>, u64)> {
+    let mut found = vec![];
+    let mut total = 0u64;
+    let mut open: Vec<(PathBuf, String)> = vec![];
+    for path in paths {
+        let name = path.file_name().and_then(|name| name.to_str());
+        open.push((path.clone(), name.context("unreadable name")?.to_owned()));
+    }
+    // The last one is taken first.
+    open.reverse();
+    while let Some((path, name)) = open.pop() {
+        ensure!(
+            found.len() < MAX_ENTRIES,
+            tr!("Zu viele Dateien kopiert", "Too many files copied")
+        );
+        // What was copied directly may be a link.
+        let info = std::fs::metadata(&path);
+        let info = info.with_context(|| path.display().to_string())?;
+        if info.is_dir() {
+            for inside in std::fs::read_dir(&path)? {
+                let inside = inside?;
+                // Links could lead in circles.
+                if inside.file_type()?.is_symlink() {
+                    continue;
+                }
+                let part = inside.file_name();
+                let part = part.to_str().context("unreadable name")?;
+                open.push((inside.path(), format!("{name}/{part}")));
+            }
+            found.push((path, Entry::Folder(name)));
+        } else if info.is_file() {
+            total = total.saturating_add(info.len());
+            ensure!(
+                total <= limit,
+                tr!(
+                    "Kopie zu groß für die Zwischenablage",
+                    "Copy too large for the clipboard"
+                )
+            );
+            found.push((path, Entry::File(name, info.len())));
+        }
+    }
+    Ok((found, total))
+}
+
+async fn carry(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    size: u64,
+    progress: &Progress,
+) -> Result<()> {
+    let mut buffer = vec![0; 64 << 10];
+    let mut left = size;
+    while left > 0 {
+        let most = buffer
+            .len()
+            .min(usize::try_from(left).unwrap_or(usize::MAX));
+        let count = from.read(&mut buffer[..most]).await?;
+        ensure!(count > 0, "the transfer broke off");
+        to.write_all(&buffer[..count]).await?;
+        left -= count as u64;
+        progress.done.fetch_add(count as u64, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 async fn open(channel: &Channel, header: &Header) -> Result<SendStream> {
-    let header = protocol::encode(header)?;
     let mut stream = channel.0.open_uni().await?;
     // The mouse goes first.
     stream.set_priority(-1)?;
-    stream.write_u16(header.len().try_into()?).await?;
-    stream.write_all(&header).await?;
+    write_part(&mut stream, header).await?;
     Ok(stream)
 }
 
-fn check(files: &[(String, u64)]) -> Result<()> {
-    ensure!(files.len() <= MAX_FILE_COUNT, "too many files");
-    let sum = files.iter().try_fold(0u64, |a, (_, b)| a.checked_add(*b));
-    ensure!(sum.is_some_and(|sum| sum <= MAX_FILES), "files too large");
-    Ok(())
+async fn write_part(stream: &mut SendStream, part: &impl Serialize) -> Result<()> {
+    let bytes = protocol::encode(part)?;
+    stream.write_u16(bytes.len().try_into()?).await?;
+    Ok(stream.write_all(&bytes).await?)
+}
+
+async fn read_part<T: for<'a> Deserialize<'a>>(stream: &mut RecvStream) -> Result<T> {
+    let size = usize::from(stream.read_u16().await?);
+    ensure!(size <= protocol::MAX_MESSAGE_SIZE, "header too large");
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes).await?;
+    protocol::decode(&bytes)
 }
 
 /// Waits for the next piece. Files end up in a new folder inside `folder`.
 /// The outer error means that the link is gone.
-pub async fn receive(channel: &Channel, folder: &Path) -> Result<Result<Content>> {
+pub async fn receive(
+    channel: &Channel,
+    folder: &Path,
+    progress: &Progress,
+) -> Result<Result<Content>> {
     let stream = channel.0.accept_uni().await?;
-    Ok(read(stream, folder).await)
+    let content = tokio::select! {
+        content = read(stream, folder, progress) => content,
+        () = progress.cancel.notified() => Err(anyhow::anyhow!("receiving was cancelled")),
+    };
+    progress.start(0);
+    Ok(content)
 }
 
-async fn read(mut stream: RecvStream, folder: &Path) -> Result<Content> {
-    let size = usize::from(stream.read_u16().await?);
-    ensure!(size <= protocol::MAX_MESSAGE_SIZE, "header too large");
-    let mut header = vec![0; size];
-    stream.read_exact(&mut header).await?;
-    match protocol::decode(&header)? {
+async fn read(mut stream: RecvStream, folder: &Path, progress: &Progress) -> Result<Content> {
+    match read_part(&mut stream).await? {
         Header::Text(size) => {
             let bytes = read_bytes(&mut stream, size, MAX_TEXT).await?;
             Ok(Content::Text(String::from_utf8(bytes)?))
@@ -108,7 +238,27 @@ async fn read(mut stream: RecvStream, folder: &Path) -> Result<Content> {
             let bytes = read_bytes(&mut stream, size, MAX_IMAGE).await?;
             Ok(Content::Image(bytes))
         }
-        Header::Files(list) => read_files(&mut stream, &list, folder).await,
+        Header::Files(count, total) => {
+            fs::create_dir_all(folder).await?;
+            let folder = new_folder(folder).await?;
+            // Also takes effect when somebody cancels.
+            let mut place = Place(Some(folder.clone()));
+            progress.start(total);
+            let paths = read_files(&mut stream, count, total, &folder, progress).await?;
+            place.0 = None;
+            Ok(Content::Files(paths))
+        }
+    }
+}
+
+/// Removes an unfinished copy.
+struct Place(Option<PathBuf>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.take() {
+            std::thread::spawn(move || std::fs::remove_dir_all(folder));
+        }
     }
 }
 
@@ -120,37 +270,63 @@ async fn read_bytes(stream: &mut RecvStream, size: u64, limit: u64) -> Result<Ve
     Ok(bytes)
 }
 
+/// Returns what was copied directly, without what is inside folders.
 async fn read_files(
     stream: &mut RecvStream,
-    list: &[(String, u64)],
+    count: u32,
+    total: u64,
     folder: &Path,
-) -> Result<Content> {
-    check(list)?;
-    fs::create_dir_all(folder).await?;
-    let folder = new_folder(folder).await?;
+    progress: &Progress,
+) -> Result<Vec<PathBuf>> {
+    ensure!(count as usize <= MAX_ENTRIES, "too many files");
+    let mut left = total;
     let mut paths = vec![];
-    for (name, size) in list {
-        let path = folder.join(safe_name(name)?);
-        // Refuses the same name twice.
-        let mut file = fs::File::create_new(&path).await?;
-        let received = copy(&mut (&mut *stream).take(*size), &mut file).await?;
-        file.flush().await?;
-        ensure!(received == *size, "the transfer broke off");
-        paths.push(path);
+    for _ in 0..count {
+        let entry = read_part(stream).await?;
+        let (Entry::Folder(name) | Entry::File(name, _)) = &entry;
+        let path = folder.join(safe_path(name)?);
+        // Both refuse the same name twice. A folder comes before what is in it.
+        match &entry {
+            Entry::Folder(_) => fs::create_dir(&path).await?,
+            Entry::File(_, size) => {
+                left = left.checked_sub(*size).context("more than announced")?;
+                let mut file = fs::File::create_new(&path).await?;
+                carry(stream, &mut file, *size, progress).await?;
+                file.flush().await?;
+            }
+        }
+        if path.parent() == Some(folder) {
+            paths.push(path);
+        }
     }
-    Ok(Content::Files(paths))
+    Ok(paths)
 }
 
 async fn new_folder(parent: &Path) -> Result<PathBuf> {
-    for number in 1..10_000 {
+    let mut last = 0u32;
+    let mut entries = fs::read_dir(parent).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        last = last.max(name.to_str().and_then(|n| n.parse().ok()).unwrap_or(0));
+    }
+    for number in last + 1..last + 100 {
         let folder = parent.join(number.to_string());
         match fs::create_dir(&folder).await {
-            Ok(()) => return Ok(folder),
+            Ok(()) => {
+                if let Some(old) = number.checked_sub(KEPT) {
+                    let _ = fs::remove_dir_all(parent.join(old.to_string())).await;
+                }
+                return Ok(folder);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
     }
     bail!("too many folders")
+}
+
+fn safe_path(path: &str) -> Result<PathBuf> {
+    path.split('/').map(safe_name).collect()
 }
 
 /// Names come from the other computer and must not lead anywhere else. Some
@@ -203,9 +379,28 @@ mod tests {
     }
 
     #[test]
-    fn huge_announcements_are_refused() {
-        assert!(check(&[("a".into(), MAX_FILES)]).is_ok());
-        assert!(check(&[("a".into(), MAX_FILES), ("b".into(), 1)]).is_err());
-        assert!(check(&[("a".into(), u64::MAX), ("b".into(), 2)]).is_err());
+    fn paths_stay_in_their_folder() {
+        let path = safe_path("Fotos/2026/a.jpg").unwrap();
+        assert_eq!(path, Path::new("Fotos").join("2026").join("a.jpg"));
+        for path in ["/etc/passwd", "a/../../b", "a//b", "a/.", ""] {
+            assert!(safe_path(path).is_err(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn folders_come_before_their_content() {
+        let folder = tempfile::tempdir().unwrap();
+        let top = folder.path().join("top");
+        std::fs::create_dir_all(top.join("in")).unwrap();
+        std::fs::write(top.join("in/a"), "abc").unwrap();
+        let (found, total) = list(std::slice::from_ref(&top), 3).unwrap();
+        let found: Vec<_> = found.into_iter().map(|(_, entry)| entry).collect();
+        let expected = [
+            Entry::Folder("top".into()),
+            Entry::Folder("top/in".into()),
+            Entry::File("top/in/a".into(), 3),
+        ];
+        assert_eq!((&found[..], total), (&expected[..], 3));
+        assert!(list(&[top], 2).is_err());
     }
 }

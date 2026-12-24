@@ -114,6 +114,15 @@ fn mark(content: impl Hash) -> Mark {
     hasher.finish()
 }
 
+/// Copying a file again after a change counts as something new.
+fn mark_files(paths: &[PathBuf]) -> Mark {
+    let state = |path: &PathBuf| {
+        let info = std::fs::metadata(path).ok()?;
+        Some((info.len(), info.modified().ok()?))
+    };
+    mark((paths, paths.iter().map(state).collect::<Vec<_>>()))
+}
+
 fn read(
     clipboard: &mut arboard::Clipboard,
     known: Option<Mark>,
@@ -122,7 +131,7 @@ fn read(
     if let Ok(paths) = clipboard.get().file_list()
         && !paths.is_empty()
     {
-        let mark = mark(&paths);
+        let mark = mark_files(&paths);
         let wanted = files && known != Some(mark);
         return wanted.then_some((mark, Content::Files(paths)));
     }
@@ -156,7 +165,7 @@ fn write(clipboard: &mut arboard::Clipboard, content: Content) -> Result<Mark> {
         }
         Content::Files(paths) => {
             clipboard.set().file_list(&paths)?;
-            mark(&paths)
+            mark_files(&paths)
         }
     })
 }

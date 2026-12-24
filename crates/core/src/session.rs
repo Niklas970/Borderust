@@ -107,6 +107,8 @@ pub enum Command {
     Wake(Fingerprint),
     /// This computer is updating, the others should follow.
     UpdateOthers,
+    /// Ends the transfer of files from or to a peer.
+    CancelTransfer(Fingerprint),
     /// Looks for problems.
     Check,
     Quit,
@@ -208,6 +210,9 @@ async fn run(
                     }
                     Some(Command::Wake(who)) => store.wake(who),
                     Some(Command::UpdateOthers) => store.order(Order::UpdateOthers),
+                    Some(Command::CancelTransfer(who)) => {
+                        store.order(Order::CancelTransfer(who));
+                    }
                     Some(Command::Check) => store.check(port),
                     Some(Command::Remove(who)) => {
                         store.change(|config| config.peers.retain(|p| p.fingerprint != who));
@@ -265,6 +270,12 @@ impl Store<'_> {
         self.order(Order::Configure(config));
     }
 
+    fn notice(&self, text: String) {
+        if self.config.borrow().settings.notice {
+            notice::show(text);
+        }
+    }
+
     /// Nobody hears it while nothing is shared.
     fn order(&self, order: Order) {
         if let Some(sharing) = &*self.sharing.borrow() {
@@ -306,14 +317,16 @@ impl Store<'_> {
         match event {
             Event::Overview(overview) => {
                 let last = self.overview.replace(Some(overview.clone()));
-                if self.config.borrow().settings.notice
-                    && let Some(text) = last.and_then(|last| overview.notice(&last))
-                {
-                    notice::show(text);
+                if let Some(text) = last.and_then(|last| overview.notice(&last)) {
+                    self.notice(text);
                 }
                 self.report(Status::Sharing(overview));
             }
             Event::Update => self.report(Status::UpdateWanted),
+            Event::FilesArrived => {
+                self.notice(tr!("Kopierte Dateien sind da", "The copied files are here"))
+            }
+            Event::NotSent(reason) => self.notice(reason),
             Event::Arrange(who, edge) => self.change(|config| config.arrange(who, edge)),
             Event::Seen(who, address) => self.change(|config| {
                 if let Some(peer) = config.peer_mut(who) {

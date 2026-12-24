@@ -338,9 +338,34 @@ fn sharing(settings: &Settings) -> Element<'_, Message> {
     if settings.clipboard {
         body = body.push(switch(
             tr!("Kopierte Dateien", "Copied files"),
-            tr!("Bis 256 MB, keine Ordner.", "Up to 256 MB, no folders."),
+            tr!(
+                "Auch Ordner gehen mit der Maus mit.",
+                "Folders go along with the mouse, too."
+            ),
             settings.files,
             |on| change(settings, |s| s.files = on),
+        ));
+    }
+    if settings.clipboard && settings.files {
+        let size = |value, label: &str| {
+            let label = label.to_owned();
+            Choice { value, label }
+        };
+        let sizes = vec![
+            size(256, "256 MB"),
+            size(1024, "1 GB"),
+            size(4 * 1024, "4 GB"),
+            size(16 * 1024, "16 GB"),
+        ];
+        body = body.push(list(
+            tr!("Dateien zusammen bis", "Files together up to"),
+            tr!(
+                "Größere Kopien bleiben auf diesem Rechner.",
+                "Larger copies stay on this computer."
+            ),
+            sizes,
+            &settings.largest_copy,
+            |largest| change(settings, |s| s.largest_copy = largest),
         ));
     }
     body = body.push(switch(
