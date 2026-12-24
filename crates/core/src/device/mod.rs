@@ -17,6 +17,16 @@ mod portal;
 #[cfg(windows)]
 mod windows;
 
+/// What [`open`] is waiting for. The desktop on Linux takes them in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Connect,
+    /// The user may have to allow reading mouse and keyboard.
+    Read,
+    /// The user may have to allow imitating them.
+    Control,
+}
+
 /// When and how the mouse may leave this computer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Watch {
@@ -108,13 +118,14 @@ pub struct Mouse {
     pub commands: UnboundedSender<DeviceCommand>,
 }
 
-/// Starts watching. `dir` keeps permissions between starts.
-pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
+/// Starts watching. `dir` keeps permissions between starts, `steps` hears what
+/// happens meanwhile.
+pub async fn open(watch: Watch, dir: &Path, steps: UnboundedSender<Step>) -> Result<Mouse> {
     #[cfg(target_os = "linux")]
-    return portal::open(watch, dir).await;
+    return portal::open(watch, dir, steps).await;
     #[cfg(windows)]
     {
-        let _ = dir;
+        let _ = (dir, steps);
         windows::open(watch)
     }
 }

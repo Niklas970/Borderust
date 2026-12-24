@@ -39,7 +39,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
+use super::{CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
     config::SwitchKey,
     desktop_entry,
@@ -68,7 +68,7 @@ const BUTTONS: [(u32, Button); 5] = [
 /// libei reports smooth scrolling in pixels, 15 of which equal one notch.
 const SCROLL_UNITS_PER_PIXEL: f32 = 120.0 / 15.0;
 
-pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
+pub async fn open(watch: Watch, dir: &Path, steps: UnboundedSender<Step>) -> Result<Mouse> {
     let (mut ready_in, ready) = oneshot::channel();
     let dir = dir.to_owned();
     // The libei types must stay on one thread, so they get their own.
@@ -82,6 +82,7 @@ pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
                 let opened = async {
                     // The connection of ashpd itself would die with the first
                     // of these threads, and every later question with it.
+                    let _ = steps.send(Step::Connect);
                     let bus = zbus::Connection::session().await?;
                     // Must come before every other call to a portal. Without it
                     // only the switch key is missing.
@@ -89,7 +90,9 @@ pub async fn open(watch: Watch, dir: &Path) -> Result<Mouse> {
                         let id = desktop_entry::ID.try_into()?;
                         let _ = ashpd::register_host_app_with_connection(bus.clone(), id).await;
                     }
+                    let _ = steps.send(Step::Read);
                     let capture = Capture::open(&bus, watch, &dir).await?;
+                    let _ = steps.send(Step::Control);
                     let control = Control::open(&bus, &dir).await?;
                     anyhow::Ok((bus, capture, control))
                 };

@@ -5,6 +5,7 @@ use std::{
     cell::RefCell,
     net::SocketAddrV4,
     path::{Path, PathBuf},
+    pin::pin,
     sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
@@ -17,13 +18,13 @@ use tokio::{
         mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
         watch,
     },
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 use crate::{
     clipboard::Clipboard,
     config::{Config, Peer, Settings},
-    device::{self, Watch},
+    device::{self, Mouse, Step, Watch},
     discovery::Discovery,
     identity::{Fingerprint, Identity},
     lang,
@@ -44,6 +45,8 @@ pub const DEFAULT_PORT: u16 = 24850;
 /// The system frees a port a moment after its last use.
 const PORT_ATTEMPTS: u32 = 20;
 const PORT_DELAY: Duration = Duration::from_millis(100);
+/// After this time in one step the window helps.
+const SLOW: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,8 +68,11 @@ pub enum Status {
     AwaitPeer {
         peer: String,
     },
-    /// The desktop may be asking for permission.
-    Preparing,
+    /// The desktop may be asking for permission. `slow` once it takes long.
+    Preparing {
+        step: Step,
+        slow: bool,
+    },
     Sharing(Overview),
     Paused,
     Failed(String),
@@ -372,13 +378,31 @@ impl Job<'_> {
         pairing::pair(link, own, is_caller, &mut window).await
     }
 
+    /// Tells the window meanwhile what the desktop is doing.
+    async fn open_mouse(&self, watch: Watch) -> Result<Mouse> {
+        let (steps_in, mut steps) = unbounded_channel();
+        let mut opening = pin!(device::open(watch, &self.folders.config, steps_in));
+        let mut step = Step::Connect;
+        let mut slow = false;
+        let mut slow_at = Instant::now() + SLOW;
+        loop {
+            self.store.report(Status::Preparing { step, slow });
+            tokio::select! {
+                mouse = &mut opening => return mouse,
+                Some(next) = steps.recv() => {
+                    (step, slow, slow_at) = (next, false, Instant::now() + SLOW);
+                }
+                () = sleep_until(slow_at), if !slow => slow = true,
+            }
+        }
+    }
+
     async fn share(&self, port: &Port, identity: &Identity, peers: &[Peer]) -> Result<()> {
-        self.store.report(Status::Preparing);
         let config = self.store.config();
         let edges = config.peers.iter().map(|p| p.edge).collect();
         let watch = Watch::new(edges, &config.settings);
         let mouse = tokio::select! {
-            mouse = device::open(watch, &self.folders.config) => mouse?,
+            mouse = self.open_mouse(watch) => mouse?,
             () = self.stop.notified() => return Ok(()),
         };
         let clipboard = Clipboard::open().inspect_err(|error| eprintln!("{error:#}"));
