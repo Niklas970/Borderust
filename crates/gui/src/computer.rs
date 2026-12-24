@@ -14,7 +14,7 @@ use iced::{
 use crate::{
     settings,
     style::{self, BOLD},
-    window::{Message, Window, small_button},
+    window::{Message, Window, small_button, styled_button},
 };
 
 const SPEEDS: std::ops::RangeInclusive<f32> = 0.2..=3.0;
@@ -99,7 +99,7 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
             tr!("Behalten", "Keep"),
             Message::Removing(None),
         ))
-        .push(small_button(really, remove).style(style::danger))
+        .push(styled_button(really, remove, style::danger))
     } else {
         let remove = tr!("Entfernen", "Remove");
         end.push(small_button(remove, Message::Removing(Some(who))))
@@ -109,6 +109,12 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
             tr!("Tempo der Maus dort", "Speed of the mouse there"),
             format!("{:.0} %", feel.speed * 100.0),
             speed,
+            |up| {
+                let speed = feel.speed + if up { SPEED_STEP } else { -SPEED_STEP };
+                let speed = (speed * 10.0).round() / 10.0;
+                let speed = speed.clamp(*SPEEDS.start(), *SPEEDS.end());
+                Message::Send(Command::Feel(who, Feel { speed, ..feel }))
+            },
         ),
         scroll,
         settings::shortcut(

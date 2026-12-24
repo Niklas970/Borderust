@@ -21,15 +21,19 @@ use borderust_core::{
     update::{self, Next, Update, newer},
 };
 use iced::{
-    Alignment, Element, Font, Length, Task,
-    widget::{Column, button, column, container, image, row, scrollable, space, text, text_input},
+    Alignment, Element, Font, Length, Task, Theme,
+    keyboard::{self, Key, key::Named},
+    widget::{
+        Column, button, column, container, image, operation, row, scrollable, space, text,
+        text_input,
+    },
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     computer,
     desk::Desk,
-    frame,
+    focus, frame,
     keys::{self, Recorded},
     settings::{self, Area},
     shell::State,
@@ -101,7 +105,7 @@ pub enum Message {
     SaveFeel(Fingerprint),
     Open(Option<Fingerprint>),
     Record(Option<Option<Fingerprint>>),
-    Key(iced::keyboard::Event),
+    Key(keyboard::Event),
     Autostart(bool),
     Removing(Option<Fingerprint>),
     CopyReport,
@@ -191,6 +195,9 @@ impl Window {
                 }
             }
             Message::Record(shortcut) => self.recording = shortcut,
+            Message::Key(event) if self.recording.is_none() => {
+                return self.operated(&event);
+            }
             Message::Key(event) => match (self.recording, keys::record(&event)) {
                 (Some(_), Recorded::Cancelled) => self.recording = None,
                 (Some(who), Recorded::Keys(keys)) => {
@@ -275,6 +282,29 @@ impl Window {
         self.look_for_update(true)
     }
 
+    /// Keys that nothing in the window has taken.
+    fn operated(&mut self, event: &keyboard::Event) -> Task<Message> {
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return Task::none();
+        };
+        match key {
+            Key::Named(Named::Tab) if modifiers.shift() => operation::focus_previous(),
+            Key::Named(Named::Tab) => operation::focus_next(),
+            Key::Named(Named::Escape) if self.page != Page::Main => {
+                let back = self.back();
+                self.update(Message::Page(back))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn back(&self) -> Page {
+        match self.page {
+            Page::Main | Page::Settings => Page::Main,
+            Page::Check => Page::Settings,
+        }
+    }
+
     /// A window that opens again starts from the beginning.
     pub fn go_home(&mut self) {
         self.page = Page::Main;
@@ -334,10 +364,10 @@ impl Window {
     pub fn view(&self) -> Element<'_, Message> {
         let (label, target) = match self.page {
             Page::Main => (tr!("Einstellungen", "Settings"), Page::Settings),
-            Page::Settings => (tr!("Fertig", "Done"), Page::Main),
-            Page::Check => (tr!("Zurück", "Back"), Page::Settings),
+            Page::Settings => (tr!("Fertig", "Done"), self.back()),
+            Page::Check => (tr!("Zurück", "Back"), self.back()),
         };
-        let choice = small_button(label, Message::Page(target)).into();
+        let choice = small_button(label, Message::Page(target));
         let bar = frame::title_bar(&self.logo, choice, self.maximized);
         let content = match self.page {
             Page::Main => self.content(),
@@ -399,8 +429,9 @@ impl Window {
             .size(14);
         let connect = button(text(tr!("Verbinden", "Connect")).size(14).font(BOLD))
             .style(style::secondary)
-            .padding([9, 14])
-            .on_press_maybe((!self.address.trim().is_empty()).then_some(Message::Connect));
+            .padding([9, 14]);
+        let typed = !self.address.trim().is_empty();
+        let connect = focus::press(connect, typed.then_some(Message::Connect));
         let hint = if self.bad_address {
             text(tr!(
                 "Das ist keine gültige Adresse.",
@@ -508,10 +539,10 @@ impl Window {
         };
         let list = Column::with_children(checks.iter().map(line)).spacing(14);
         let action = |label: String, message| {
-            button(text(label).size(14).font(BOLD))
+            let button = button(text(label).size(14).font(BOLD))
                 .style(style::secondary)
-                .padding([9, 14])
-                .on_press(message)
+                .padding([9, 14]);
+            focus::press(button, message)
         };
         let copy = if self.copied {
             tr!("Kopiert", "Copied")
@@ -769,11 +800,11 @@ fn compare_code<'a>(peer: &str, code: &'a str) -> Element<'a, Message> {
 fn choose_edge<'a>(peer: &str) -> Element<'a, Message> {
     let c = style::colors();
     let side = |label: String, edge| {
-        button(text(label).size(15).font(BOLD).center().width(Length::Fill))
+        let button = button(text(label).size(15).font(BOLD).center().width(Length::Fill))
             .width(110)
             .padding([20, 8])
-            .style(style::secondary)
-            .on_press(Message::Send(Command::Edge(edge)))
+            .style(style::secondary);
+        focus::press(button, Message::Send(Command::Edge(edge)))
     };
     let own = tr!("Dieser Rechner", "This computer");
     let own = container(text(own).size(14).font(BOLD))
@@ -832,25 +863,36 @@ fn buttons(choices: Vec<Element<'_, Message>>) -> Element<'_, Message> {
 }
 
 fn main_button<'a>(label: String, command: Command) -> Element<'a, Message> {
-    choice(label, command).style(style::primary).into()
+    choice(label, command, style::primary)
 }
 
 fn side_button<'a>(label: String, command: Command) -> Element<'a, Message> {
-    choice(label, command).style(style::secondary).into()
+    choice(label, command, style::secondary)
 }
 
-fn choice<'a>(label: String, command: Command) -> button::Button<'a, Message> {
-    button(text(label).size(14).font(BOLD).center().width(Length::Fill))
+fn choice<'a>(
+    label: String,
+    command: Command,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+) -> Element<'a, Message> {
+    let choice = button(text(label).size(14).font(BOLD).center().width(Length::Fill))
         .width(Length::Fill)
         .padding(11)
-        .on_press(Message::Send(command))
+        .style(style);
+    focus::press(choice, Message::Send(command))
 }
 
-pub fn small_button<'a>(label: String, message: Message) -> button::Button<'a, Message> {
-    button(text(label).size(12).font(BOLD))
-        .style(style::secondary)
-        .padding([5, 10])
-        .on_press(message)
+pub fn small_button<'a>(label: String, message: Message) -> Element<'a, Message> {
+    styled_button(label, message, style::secondary)
+}
+
+pub fn styled_button<'a>(
+    label: String,
+    message: Message,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+) -> Element<'a, Message> {
+    let button = button(text(label).size(12).font(BOLD));
+    focus::press(button.style(style).padding([5, 10]), message)
 }
 
 pub fn card(body: Column<'_, Message>) -> Element<'_, Message> {
@@ -874,7 +916,15 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     use borderust_core::{config::Peer, identity::Identity, lang, screen::Rect};
-    use iced_test::{Simulator, simulator};
+    use iced::advanced::{
+        renderer::Headless,
+        widget::operation::{Operation, Outcome as After, focusable},
+    };
+    use iced_test::{
+        Simulator,
+        runtime::{UserInterface, user_interface},
+        simulator,
+    };
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
@@ -1087,8 +1137,8 @@ mod tests {
     #[test]
     fn a_shortcut_is_set_by_pressing_it() {
         use iced::keyboard::{
-            Event, Key, Location, Modifiers,
-            key::{Code, Named, Physical},
+            Event, Location, Modifiers,
+            key::{Code, Physical},
         };
         let press = || {
             Message::Key(Event::KeyPressed {
@@ -1112,6 +1162,43 @@ mod tests {
         };
         assert_eq!(keys.label(), "F9");
         assert_eq!(window.recording, None);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_every_button() {
+        let (mut window, mut commands) = window();
+        show(&mut window, Status::Paused);
+        let size = crate::WINDOW_SIZE;
+        let new = <iced::Renderer as Headless>::new(Font::DEFAULT, 16.0.into(), None);
+        let mut renderer = iced::futures::executor::block_on(new).unwrap();
+        let cache = user_interface::Cache::default();
+        let mut ui = UserInterface::build(window.view(), size, cache, &mut renderer);
+        let mut messages = vec![];
+        let mut enter = |ui: &mut UserInterface<'_, Message, Theme, _>, renderer: &mut _| {
+            let events: Vec<_> = iced_test::simulator::tap_key(Named::Enter, None).collect();
+            let clipboard = &mut iced::advanced::clipboard::Null;
+            let cursor = iced::mouse::Cursor::Unavailable;
+            let _ = ui.update(&events, cursor, renderer, clipboard, &mut messages);
+        };
+        // Nothing has the focus yet.
+        enter(&mut ui, &mut renderer);
+        // The first button leads to the settings.
+        for _ in 0..2 {
+            let mut next: Option<Box<dyn Operation>> = Some(Box::new(focusable::focus_next()));
+            while let Some(mut operation) = next.take() {
+                ui.operate(&renderer, operation.as_mut());
+                if let After::Chain(more) = operation.finish() {
+                    next = Some(more);
+                }
+            }
+        }
+        enter(&mut ui, &mut renderer);
+        drop(ui);
+        for message in messages {
+            let _ = window.update(message);
+        }
+        assert_eq!(commands.try_recv(), Ok(Command::Start));
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

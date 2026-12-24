@@ -2,6 +2,7 @@
 
 mod computer;
 mod desk;
+mod focus;
 mod frame;
 mod keys;
 mod settings;
@@ -291,16 +292,12 @@ impl App {
         }
     }
 
-    fn subscription(&self) -> Subscription<Event> {
-        let mut events = vec![
+    fn subscription(_: &Self) -> Subscription<Event> {
+        Subscription::batch([
             iced::window::close_events().map(Event::Closed),
             iced::window::resize_events().map(|(id, _)| Event::Resized(id)),
-        ];
-        if self.window.recording.is_some() {
-            let keys = iced::keyboard::listen();
-            events.push(keys.map(|event| Event::Window(Message::Key(event))));
-        }
-        Subscription::batch(events)
+            iced::keyboard::listen().map(|event| Event::Window(Message::Key(event))),
+        ])
     }
 
     fn view(&self, _: Id) -> Element<'_, Event> {
