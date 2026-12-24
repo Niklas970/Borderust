@@ -1,16 +1,23 @@
 //! Connects mouse, keyboard and clipboard, the handover logic and the network.
 
-use std::{net::SocketAddrV4, path::PathBuf, time::Duration};
+use std::{
+    net::SocketAddrV4,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Result, bail};
 use tokio::{
-    sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        mpsc::{Receiver, UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
+    },
     task::JoinHandle,
     time::{MissedTickBehavior, interval},
 };
 
 use crate::{
-    VERSION,
+    VERSION, awake,
     clipboard::{Clipboard, Mark},
     config::{Config, Settings},
     device::{CaptureEvent, DeviceCommand, Mouse, Watch},
@@ -113,6 +120,10 @@ pub struct Tools {
     pub clipboard: Option<Clipboard>,
     /// Reports when this computer gets locked.
     pub locked: UnboundedReceiver<()>,
+    /// Whether somebody uses this computer.
+    pub active: watch::Receiver<bool>,
+    /// Keeps this computer awake for a while.
+    pub keep_awake: UnboundedSender<()>,
     /// For files that arrive with the clipboard.
     pub folder: PathBuf,
 }
@@ -200,6 +211,11 @@ struct Share<W> {
     inbox: Inbox,
     watcher: W,
     last: Option<Overview>,
+    /// The last use of the mouse that came through the capture. While it is
+    /// away, the desktop may not count it.
+    used: Option<Instant>,
+    /// When the others last heard that somebody uses this computer.
+    told_active: Option<Instant>,
 }
 
 /// Shares the mouse until `arrivals` closes, or until the access to it is
@@ -227,6 +243,8 @@ pub async fn run(
         inbox,
         watcher,
         last: None,
+        used: None,
+        told_active: None,
     };
     share.configure(config).await;
     let mut clock = interval(LATENCY_INTERVAL);
@@ -236,6 +254,9 @@ pub async fn run(
             event = mouse.events.recv() => match event {
                 Some(event) => {
                     let moved = matches!(event, CaptureEvent::ScreenChanged(_));
+                    if !moved {
+                        share.used = Some(Instant::now());
+                    }
                     share.handle(Input::Capture(event)).await;
                     if moved {
                         share.tell_screens().await;
@@ -271,7 +292,7 @@ pub async fn run(
                     share.send_all(&Message::Lock).await;
                 }
             }
-            _ = clock.tick() => {}
+            _ = clock.tick() => share.tell_active().await,
         }
         share.report();
     }
@@ -359,6 +380,11 @@ impl<W: FnMut(Event)> Share<W> {
                 link.version = discovery::plain_version(&version).filter(|v| v != VERSION);
             }
             News::Message(Message::Update) => (self.watcher)(Event::Update),
+            News::Message(Message::Active) => {
+                if self.settings().keep_awake {
+                    let _ = self.tools.keep_awake.send(());
+                }
+            }
             News::Message(Message::Lock) => {
                 if self.settings().lock_together {
                     tokio::spawn(async {
@@ -415,6 +441,7 @@ impl<W: FnMut(Event)> Share<W> {
             let version = VERSION.to_owned();
             let _ = link.sender.send(&Message::Program { version }).await;
         }
+        self.told_active = None;
         self.tell_screens().await;
     }
 
@@ -429,6 +456,15 @@ impl<W: FnMut(Event)> Share<W> {
     async fn send_all(&mut self, message: &Message) {
         for link in &mut self.links {
             let _ = link.sender.send(message).await;
+        }
+    }
+
+    async fn tell_active(&mut self) {
+        let since = |then: Option<Instant>| then.map_or(Duration::MAX, |then| then.elapsed());
+        let active = *self.tools.active.borrow() || since(self.used) < awake::REPEAT;
+        if active && self.settings().keep_awake && since(self.told_active) >= awake::REPEAT {
+            self.told_active = Some(Instant::now());
+            self.send_all(&Message::Active).await;
         }
     }
 

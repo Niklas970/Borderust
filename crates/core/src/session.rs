@@ -22,6 +22,7 @@ use tokio::{
 };
 
 use crate::{
+    awake,
     clipboard::Clipboard,
     config::{Config, Peer, Settings},
     device::{self, Mouse, Step, Watch},
@@ -422,6 +423,8 @@ impl Job<'_> {
         let tools = Tools {
             clipboard: clipboard.ok(),
             locked: lock::watch(),
+            active: awake::active(),
+            keep_awake: awake::keeper(),
             folder: self.folders.received.clone(),
         };
         let (orders_in, orders) = unbounded_channel();

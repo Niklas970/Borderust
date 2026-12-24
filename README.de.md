@@ -35,7 +35,7 @@
 - **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis.
 - **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
 - **Tastenkürzel.** Wechselt ohne den Rand hin und zurück.
-- **Sperrt und weckt.** Alle Rechner zusammen sperren und einen schlafenden über das Netzwerk aufwecken.
+- **Sperrt, weckt und hält wach.** Alle Rechner zusammen sperren, die anderen wach halten, solange du an einem arbeitest, und einen schlafenden über das Netzwerk aufwecken.
 - **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort.
 - **Ziehen bleibt sicher.** Mit gedrückter Maustaste wechselt die Maus nicht.
 - **Hält sich im Hintergrund.** Läuft im Tray, zeigt dort den Zustand und lässt sich dort pausieren, startet auf Wunsch beim Anmelden und aktualisiert sich und die anderen Rechner mit einem Klick.
