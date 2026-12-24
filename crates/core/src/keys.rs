@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{protocol::Key, tr};
+use crate::{config::HoldKey, protocol::Key, tr};
 
 const ESC: Key = Key(1);
 const LEFT_CTRL: Key = Key(29);
@@ -197,6 +197,19 @@ impl Combination {
     }
 }
 
+/// Whether `key` is among the modifiers as the X11 mask counts them.
+#[cfg(any(target_os = "linux", test))]
+pub fn in_mask(key: HoldKey, mask: u32) -> bool {
+    let bit = match key {
+        HoldKey::None => return true,
+        HoldKey::Shift => 1 << 0,
+        HoldKey::Ctrl => 1 << 2,
+        HoldKey::Alt => 1 << 3,
+        HoldKey::Meta => 1 << 6,
+    };
+    mask & bit != 0
+}
+
 /// The keys that are down right now, to recognize combinations.
 #[derive(Default)]
 pub struct Held(HashSet<Key>);
@@ -227,6 +240,16 @@ impl Held {
     /// Win+Shift+Esc, the same combination KDE uses.
     pub fn is_emergency(&self, pressed: Key) -> bool {
         pressed == ESC && self.any(&SUPER) && self.any(&SHIFT)
+    }
+
+    pub fn has(&self, key: HoldKey) -> bool {
+        match key {
+            HoldKey::None => true,
+            HoldKey::Ctrl => self.any(&CTRL),
+            HoldKey::Alt => self.any(&[LEFT_ALT]),
+            HoldKey::Shift => self.any(&SHIFT),
+            HoldKey::Meta => self.any(&SUPER),
+        }
     }
 
     /// Exactly these keys are down, and `pressed` came last.
@@ -287,6 +310,8 @@ mod tests {
         };
         assert!(held.is(&super_shift_space, SPACE) && !held.is(&super_shift_space, ESC));
         assert_eq!(super_shift_space.trigger(), "LOGO+SHIFT+space");
+        assert!(held.has(HoldKey::Meta) && !held.has(HoldKey::Alt) && held.has(HoldKey::None));
+        assert!(in_mask(HoldKey::Ctrl, 0b101) && !in_mask(HoldKey::Alt, 0b101));
         // One key too many, then one too few.
         held.update(LEFT_CTRL, true);
         assert!(!held.is(&super_shift_space, SPACE));

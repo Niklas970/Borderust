@@ -7,7 +7,7 @@ use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
-    config::Config,
+    config::{Config, HoldKey},
     keys::{Combination, Held},
     protocol::{Button, Edge, Key},
     screen::{Point, Screen},
@@ -39,6 +39,8 @@ pub struct Watch {
     pub delay: Duration,
     /// Distance to the corners, in pixels, in which nothing happens.
     pub corner: u16,
+    /// Has to be held meanwhile.
+    pub hold_key: HoldKey,
     pub fullscreen_lock: bool,
     /// What these keys bring the mouse to: the peer at this side, or the one
     /// visited last.
@@ -56,6 +58,7 @@ impl Watch {
             keyboard: settings.keyboard,
             delay: Duration::from_millis(settings.edge_delay_ms.into()),
             corner: settings.corner,
+            hold_key: settings.hold_key,
             fullscreen_lock: settings.fullscreen_lock,
             shortcuts: last.into_iter().chain(peers).collect(),
         }

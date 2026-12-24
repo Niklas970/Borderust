@@ -393,6 +393,9 @@ impl Hook {
         let Some((edge, position)) = crossing else {
             return false;
         };
+        if !self.held.borrow().has(watch.hold_key) {
+            return false;
+        }
         if !self.pushed_long_enough(edge, watch.delay) || (watch.fullscreen_lock && is_fullscreen())
         {
             return false;

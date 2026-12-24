@@ -3,7 +3,7 @@
 use std::fmt;
 
 use borderust_core::{
-    config::{Language, Settings},
+    config::{HoldKey, Language, Settings},
     identity::Fingerprint,
     keys::Combination,
     lang,
@@ -201,6 +201,15 @@ pub fn shortcut<'a>(
 fn switching(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
     let (delay, corner) = (settings.edge_delay_ms, settings.corner);
+    let key = |value, label: String| Choice { value, label };
+    let system = if cfg!(windows) { "Win" } else { "Meta" };
+    let keys = vec![
+        key(HoldKey::None, tr!("Keine", "None")),
+        key(HoldKey::Ctrl, tr!("Strg", "Ctrl")),
+        key(HoldKey::Alt, "Alt".into()),
+        key(HoldKey::Shift, tr!("Umschalt", "Shift")),
+        key(HoldKey::Meta, system.into()),
+    ];
     let mut body = column![
         sliding(
             tr!("Am Rand warten", "Wait at the edge"),
@@ -229,6 +238,23 @@ fn switching(window: &Window) -> Element<'_, Message> {
             .step(CORNER_STEP)
             .on_release(Message::Save)
             .style(style::slide),
+        ),
+        list(
+            tr!("Taste für den Rand", "Key for the edge"),
+            if cfg!(windows) {
+                tr!(
+                    "Nur wenn sie gedrückt ist, geht die Maus hinüber.",
+                    "The mouse only goes over while it is held."
+                )
+            } else {
+                tr!(
+                    "Zum Hinübergehen gedrückt halten. Braucht KDE 6.7.",
+                    "Hold it to go over. Needs KDE 6.7."
+                )
+            },
+            keys,
+            &settings.hold_key,
+            |key| change(settings, |s| s.hold_key = key),
         ),
         shortcut(
             window,
