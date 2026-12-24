@@ -35,6 +35,7 @@ use windows_sys::Win32::{
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
 use crate::{
+    journal,
     keys::{self, Held},
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
@@ -515,7 +516,7 @@ async fn execute_commands(shared: &Shared, mut commands: UnboundedReceiver<Devic
         };
         // Happens on the lock screen, among others. Once is enough.
         if !sent && !failed {
-            eprintln!("Windows is blocking the control right now");
+            journal::note("Windows is blocking the control right now");
         }
         failed = !sent;
     }

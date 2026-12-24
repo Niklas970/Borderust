@@ -15,6 +15,7 @@ use crate::{
     device::{CaptureEvent, DeviceCommand, Mouse, Watch},
     engine::{Engine, Input, Output, Place},
     identity::Fingerprint,
+    journal,
     link::{Channel, Link, Receiver as LinkReceiver, Sender},
     lock,
     meeting::Arrival,
@@ -160,7 +161,7 @@ async fn read_clipboard(
         let content = match received {
             Ok(content) => content,
             Err(error) => {
-                eprintln!("{error:#}");
+                journal::note(format!("{error:#}"));
                 continue;
             }
         };
@@ -308,7 +309,7 @@ impl<W: FnMut(Event)> Share<W> {
                 Ok(()) => {
                     let _ = inbox.send((channel.id(), News::Clipboard(mark)));
                 }
-                Err(error) => eprintln!("{error:#}"),
+                Err(error) => journal::note(format!("{error:#}")),
             }
         });
     }
@@ -334,7 +335,7 @@ impl<W: FnMut(Event)> Share<W> {
                 if self.settings().lock_together {
                     tokio::spawn(async {
                         if let Err(error) = lock::lock().await {
-                            eprintln!("{error:#}");
+                            journal::note(format!("{error:#}"));
                         }
                     });
                 }
@@ -356,6 +357,7 @@ impl<W: FnMut(Event)> Share<W> {
             self.unlink(id).await;
         }
         self.outdated.retain(|who| *who != link.peer);
+        journal::note(format!("connected at the {edge:?} edge"));
         (self.watcher)(Event::Seen(link.peer, link.address));
 
         let (id, channel) = (link.channel.id(), link.channel.clone());
@@ -386,6 +388,7 @@ impl<W: FnMut(Event)> Share<W> {
     async fn unlink(&mut self, id: usize) {
         if let Some(at) = self.links.iter().position(|l| l.channel.id() == id) {
             let link = self.links.swap_remove(at);
+            journal::note(format!("connection lost at the {:?} edge", link.edge));
             self.handle(Input::LinkLost(link.edge)).await;
         }
     }

@@ -27,7 +27,7 @@ use crate::{
     device::{self, Mouse, Step, Watch},
     discovery::Discovery,
     identity::{Fingerprint, Identity},
-    lang,
+    journal, lang,
     link::Port,
     lock,
     meeting::{self, Everyone},
@@ -239,7 +239,7 @@ impl Store<'_> {
             return;
         }
         if let Err(error) = config.save(self.dir) {
-            eprintln!("{error:#}");
+            journal::note(format!("{error:#}"));
         }
         self.report(Status::Config(config.clone()));
         if let Some(sharing) = &*self.sharing.borrow() {
@@ -255,7 +255,7 @@ impl Store<'_> {
         if let Some(mac) = peer.mac
             && let Err(error) = wake::wake(mac, *peer.address.ip())
         {
-            eprintln!("{error:#}");
+            journal::note(format!("{error:#}"));
         }
     }
 
@@ -317,6 +317,7 @@ impl Job<'_> {
             }
         };
         if let Err(error) = result {
+            journal::note(format!("{error:#}"));
             self.store.report(Status::Failed(format!("{error:#}")));
         }
     }
@@ -390,6 +391,7 @@ impl Job<'_> {
             tokio::select! {
                 mouse = &mut opening => return mouse,
                 Some(next) = steps.recv() => {
+                    journal::note(format!("asking the desktop: {next:?}"));
                     (step, slow, slow_at) = (next, false, Instant::now() + SLOW);
                 }
                 () = sleep_until(slow_at), if !slow => slow = true,
@@ -405,7 +407,7 @@ impl Job<'_> {
             mouse = self.open_mouse(watch) => mouse?,
             () = self.stop.notified() => return Ok(()),
         };
-        let clipboard = Clipboard::open().inspect_err(|error| eprintln!("{error:#}"));
+        let clipboard = Clipboard::open().inspect_err(|error| journal::note(format!("{error:#}")));
         let tools = Tools {
             clipboard: clipboard.ok(),
             locked: lock::watch(),
@@ -446,7 +448,7 @@ fn discover(identity: &Identity, port: &Port, pairing: bool) -> (Option<Discover
     let started = port
         .number()
         .and_then(|number| Discovery::start(identity.fingerprint(), number, pairing))
-        .inspect_err(|error| eprintln!("{error:#}"));
+        .inspect_err(|error| journal::note(format!("{error:#}")));
     match started {
         Ok(discovery) => {
             let everyone = discovery.found.clone();

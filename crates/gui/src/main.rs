@@ -94,7 +94,7 @@ fn main() -> Result<()> {
         && let Err(error) = borderust_core::desktop_entry::install()
             .and_then(|()| borderust_core::autostart::refresh())
     {
-        eprintln!("{error:#}");
+        borderust_core::journal::note(format!("{error:#}"));
     }
     let folders = Folders {
         config,

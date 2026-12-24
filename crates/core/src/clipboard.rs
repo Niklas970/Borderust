@@ -14,6 +14,8 @@ use arboard::ImageData;
 use tokio::sync::oneshot;
 
 /// Larger pictures are not worth the wait.
+use crate::journal;
+
 const MAX_PIXELS: usize = 64_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,7 +101,7 @@ fn answer(clipboard: &mut arboard::Clipboard, request: Request) {
         }
         Request::Write { content, reply } => {
             let mark = write(clipboard, content)
-                .inspect_err(|error| eprintln!("{error:#}"))
+                .inspect_err(|error| journal::note(format!("{error:#}")))
                 .ok();
             let _ = reply.send(mark);
         }

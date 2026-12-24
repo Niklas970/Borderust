@@ -85,7 +85,7 @@ Trag im Fenster seine Adresse ein. Auf mindestens einem Rechner muss die Firewal
 
 ### Etwas geht nicht
 
-**Einstellungen → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt.
+**Einstellungen → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt. **Diagnose kopieren** legt das Ergebnis samt den letzten Fehlern in die Zwischenablage, zum Beispiel für ein Issue.
 
 ## Datenschutz
 
