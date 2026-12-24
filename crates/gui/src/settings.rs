@@ -241,10 +241,17 @@ fn switching(window: &Window) -> Element<'_, Message> {
         ),
         list(
             tr!("Taste für den Rand", "Key for the edge"),
-            tr!(
-                "Nur wenn sie gedrückt ist, geht die Maus hinüber.",
-                "The mouse only goes over while it is held."
-            ),
+            if cfg!(windows) {
+                tr!(
+                    "Nur wenn sie gedrückt ist, geht die Maus hinüber.",
+                    "The mouse only goes over while it is held."
+                )
+            } else {
+                tr!(
+                    "Zum Hinübergehen gedrückt halten. Braucht KDE 6.7.",
+                    "Hold it to go over. Needs KDE 6.7."
+                )
+            },
             keys,
             &settings.hold_key,
             |key| change(settings, |s| s.hold_key = key),
