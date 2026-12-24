@@ -496,9 +496,8 @@ impl<W: FnMut(Event)> Share<W> {
         for (_, new) in &moved {
             self.handle(Input::LinkUp(*new)).await;
         }
-        let edges = |config: &Config| config.peers.iter().map(|p| p.edge).collect();
-        let watch = Watch::new(edges(&config), &config.settings);
-        if watch != Watch::new(edges(&self.config), &self.config.settings) {
+        let watch = Watch::new(&config);
+        if watch != Watch::new(&self.config) {
             let _ = self.commands.send(DeviceCommand::Watch(watch));
         }
         self.config = config;

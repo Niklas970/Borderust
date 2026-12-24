@@ -3,6 +3,7 @@
 mod computer;
 mod desk;
 mod frame;
+mod keys;
 mod settings;
 mod shell;
 mod style;
@@ -131,7 +132,7 @@ fn main() -> Result<()> {
     let result = iced::daemon(boot, App::update, App::view)
         .title("Borderust")
         .theme(|_: &App, _: Id| style::theme())
-        .subscription(|_: &App| window_events())
+        .subscription(App::subscription)
         .run();
 
     // Gives the mouse back and tells the peers before the program ends.
@@ -153,13 +154,6 @@ fn wait_for(session: &JoinHandle<()>) {
     while !session.is_finished() && started.elapsed() < QUIT_TIMEOUT {
         thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn window_events() -> Subscription<Event> {
-    Subscription::batch([
-        iced::window::close_events().map(Event::Closed),
-        iced::window::resize_events().map(|(id, _)| Event::Resized(id)),
-    ])
 }
 
 /// The window comes and goes, the program stays.
@@ -295,6 +289,18 @@ impl App {
                 task.map(Event::Window)
             }
         }
+    }
+
+    fn subscription(&self) -> Subscription<Event> {
+        let mut events = vec![
+            iced::window::close_events().map(Event::Closed),
+            iced::window::resize_events().map(|(id, _)| Event::Resized(id)),
+        ];
+        if self.window.recording.is_some() {
+            let keys = iced::keyboard::listen();
+            events.push(keys.map(|event| Event::Window(Message::Key(event))));
+        }
+        Subscription::batch(events)
     }
 
     fn view(&self, _: Id) -> Element<'_, Event> {

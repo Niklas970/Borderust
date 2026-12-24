@@ -30,6 +30,7 @@ use crate::{
     computer,
     desk::Desk,
     frame,
+    keys::{self, Recorded},
     settings::{self, Area},
     shell::State,
     style::{self, BOLD},
@@ -54,6 +55,9 @@ pub struct Window {
     pub removing: Option<Fingerprint>,
     /// The computer whose settings are shown.
     pub open: Option<Fingerprint>,
+    /// The shortcut that gets the next keys. The inner one is missing for the
+    /// computer visited last.
+    pub recording: Option<Option<Fingerprint>>,
     /// An address typed by hand, in case the search finds nothing.
     address: String,
     bad_address: bool,
@@ -96,6 +100,8 @@ pub enum Message {
     DraftFeel(Fingerprint, Feel),
     SaveFeel(Fingerprint),
     Open(Option<Fingerprint>),
+    Record(Option<Option<Fingerprint>>),
+    Key(iced::keyboard::Event),
     Autostart(bool),
     Removing(Option<Fingerprint>),
     CopyReport,
@@ -127,6 +133,7 @@ impl Window {
             copied: false,
             removing: None,
             open: None,
+            recording: None,
             address: String::new(),
             bad_address: false,
             commands,
@@ -160,13 +167,17 @@ impl Window {
             }
             Message::Page(page) => {
                 self.page = page;
+                self.recording = None;
                 if page == Page::Check {
                     self.checks = None;
                     self.copied = false;
                     self.send(Command::Check);
                 }
             }
-            Message::Area(area) => self.area = area,
+            Message::Area(area) => {
+                self.area = area;
+                self.recording = None;
+            }
             Message::Draft(settings) => self.config.settings = settings,
             Message::Save => self.send(Command::Settings(self.config.settings.clone())),
             Message::DraftFeel(who, feel) => {
@@ -179,7 +190,17 @@ impl Window {
                     self.send(Command::Feel(who, peer.feel));
                 }
             }
+            Message::Record(shortcut) => self.recording = shortcut,
+            Message::Key(event) => match (self.recording, keys::record(&event)) {
+                (Some(_), Recorded::Cancelled) => self.recording = None,
+                (Some(who), Recorded::Keys(keys)) => {
+                    self.recording = None;
+                    self.send(Command::Shortcut(who, Some(keys)));
+                }
+                _ => {}
+            },
             Message::Open(who) => {
+                self.recording = None;
                 self.open = who;
                 self.removing = None;
             }
@@ -259,6 +280,7 @@ impl Window {
         self.page = Page::Main;
         self.removing = None;
         self.open = None;
+        self.recording = None;
     }
 
     /// Failures of a check nobody asked for are not worth a word.
@@ -921,6 +943,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
             feel: Feel::default(),
+            shortcut: None,
         };
         let peers = vec![peer];
         let settings = Settings::default();
@@ -1059,6 +1082,36 @@ mod tests {
         assert!(commands.try_recv().is_err());
         let _ = window.update(Message::SaveFeel(who));
         assert_eq!(commands.try_recv(), Ok(Command::Feel(who, feel)));
+    }
+
+    #[test]
+    fn a_shortcut_is_set_by_pressing_it() {
+        use iced::keyboard::{
+            Event, Key, Location, Modifiers,
+            key::{Code, Named, Physical},
+        };
+        let press = || {
+            Message::Key(Event::KeyPressed {
+                key: Key::Named(Named::F9),
+                modified_key: Key::Named(Named::F9),
+                physical_key: Physical::Code(Code::F9),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let (mut window, mut commands) = window();
+        click(&mut window, "Einstellungen");
+        let _ = window.update(press());
+        assert!(commands.try_recv().is_err());
+        click(&mut window, "Festlegen");
+        let _ = window.update(press());
+        let Ok(Command::Shortcut(None, Some(keys))) = commands.try_recv() else {
+            panic!("no shortcut");
+        };
+        assert_eq!(keys.label(), "F9");
+        assert_eq!(window.recording, None);
     }
 
     #[test]

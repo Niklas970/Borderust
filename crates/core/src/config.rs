@@ -5,7 +5,7 @@ use std::{fs, net::SocketAddrV4, path::Path};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::{identity::Fingerprint, protocol::Edge, tr};
+use crate::{identity::Fingerprint, keys::Combination, protocol::Edge, tr};
 
 const FILE: &str = "config.toml";
 
@@ -25,6 +25,9 @@ pub struct Peer {
     pub mac: Option<[u8; 6]>,
     #[serde(default)]
     pub feel: Feel,
+    /// Brings the mouse to this peer, and back again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<Combination>,
 }
 
 /// How the mouse of this computer behaves on a peer.
@@ -43,18 +46,6 @@ impl Default for Feel {
             invert_scroll: false,
         }
     }
-}
-
-/// Brings the mouse over without the edge, and back again.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SwitchKey {
-    #[default]
-    Off,
-    /// Win+Shift+Space
-    SuperShiftSpace,
-    /// Ctrl+Alt+Space
-    CtrlAltSpace,
-    ScrollLock,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +71,12 @@ pub struct Settings {
     pub corner: u16,
     /// No handover while a game or a film fills the screen. Windows only.
     pub fullscreen_lock: bool,
-    pub switch_key: SwitchKey,
+    /// Brings the mouse to the peer visited last, and back again.
+    #[serde(
+        deserialize_with = "switch_key",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub switch_key: Option<Combination>,
     pub lock_together: bool,
     /// Working on one computer keeps the others awake.
     pub keep_awake: bool,
@@ -103,7 +99,7 @@ impl Default for Settings {
             edge_delay_ms: 0,
             corner: 0,
             fullscreen_lock: true,
-            switch_key: SwitchKey::Off,
+            switch_key: None,
             lock_together: false,
             keep_awake: true,
             notice: true,
@@ -177,6 +173,7 @@ impl Config {
     pub fn add(&mut self, mut peer: Peer) {
         if let Some(known) = self.peer(peer.fingerprint) {
             peer.feel = known.feel;
+            peer.shortcut.clone_from(&known.shortcut);
         }
         self.peers.retain(|p| p.fingerprint != peer.fingerprint);
         if let Some(free) = self.free_edge(peer.edge) {
@@ -205,6 +202,20 @@ impl Config {
         }
     }
 
+    /// Sets the combination for one peer, or for the one visited last. A
+    /// combination does only one thing, so it is taken from wherever it was.
+    pub fn set_shortcut(&mut self, who: Option<Fingerprint>, new: Option<Combination>) {
+        let peers = self.peers.iter_mut();
+        let peers = peers.map(|p| (Some(p.fingerprint), &mut p.shortcut));
+        for (place, shortcut) in peers.chain([(None, &mut self.settings.switch_key)]) {
+            if place == who {
+                shortcut.clone_from(&new);
+            } else if new.is_some() && *shortcut == new {
+                *shortcut = None;
+            }
+        }
+    }
+
     pub fn peer(&self, who: Fingerprint) -> Option<&Peer> {
         self.peers.iter().find(|p| p.fingerprint == who)
     }
@@ -212,6 +223,43 @@ impl Config {
     pub fn peer_mut(&mut self, who: Fingerprint) -> Option<&mut Peer> {
         self.peers.iter_mut().find(|p| p.fingerprint == who)
     }
+}
+
+/// Up to 0.1.3 there was a choice of three combinations.
+fn switch_key<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Combination>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Old(String),
+        New(Combination),
+    }
+
+    let space = Combination {
+        key: 57,
+        sign: "space".into(),
+        ..Combination::default()
+    };
+    Ok(match Saved::deserialize(from)? {
+        Saved::New(combination) => Some(combination),
+        Saved::Old(name) => match &*name {
+            "SuperShiftSpace" => Some(Combination {
+                meta: true,
+                shift: true,
+                ..space
+            }),
+            "CtrlAltSpace" => Some(Combination {
+                ctrl: true,
+                alt: true,
+                ..space
+            }),
+            "ScrollLock" => Some(Combination {
+                key: 70,
+                sign: "Scroll_Lock".into(),
+                ..Combination::default()
+            }),
+            _ => None,
+        },
+    })
 }
 
 mod as_text {
@@ -241,6 +289,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: Some([1, 2, 3, 4, 5, 6]),
             feel: Feel::default(),
+            shortcut: None,
         }
     }
 
@@ -254,10 +303,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), Config::default());
         let mut config = Config::default();
-        config.settings.switch_key = SwitchKey::CtrlAltSpace;
         config.add(peer("Büro \"PC\"", Edge::Left));
         config.add(peer("laptop", Edge::Top));
         config.peers[1].feel.speed = 1.5;
+        let keys = |key| Combination {
+            ctrl: true,
+            key,
+            ..Combination::default()
+        };
+        config.set_shortcut(None, Some(keys(30)));
+        let who = config.peers[0].fingerprint;
+        config.set_shortcut(Some(who), Some(keys(48)));
         config.save(dir.path()).unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), config);
     }
@@ -279,6 +335,31 @@ mod tests {
             invert_scroll,
         };
         assert!(config.peers.iter().all(|p| p.feel == expected));
+    }
+
+    #[test]
+    fn a_shortcut_does_one_thing() {
+        let mut config = Config::default();
+        config.add(peer("a", Edge::Left));
+        let who = config.peers[0].fingerprint;
+        let keys = Some(Combination::default());
+        config.set_shortcut(None, keys.clone());
+        config.set_shortcut(Some(who), keys.clone());
+        assert_eq!(config.settings.switch_key, None);
+        assert_eq!(config.peers[0].shortcut, keys);
+        config.set_shortcut(None, None);
+        assert_eq!(config.peers[0].shortcut, keys);
+    }
+
+    #[test]
+    fn old_shortcuts_still_work() {
+        let read = |key| {
+            let config = Config::read(&format!("[settings]\nswitch_key = \"{key}\"")).unwrap();
+            config.settings.switch_key.map(|keys| keys.trigger())
+        };
+        assert_eq!(read("Off"), None);
+        assert_eq!(read("CtrlAltSpace").as_deref(), Some("CTRL+ALT+space"));
+        assert_eq!(read("ScrollLock").as_deref(), Some("Scroll_Lock"));
     }
 
     #[test]
