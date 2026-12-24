@@ -1,6 +1,7 @@
 //! The window: shows what the session reports and passes answers back.
 
 use std::{
+    cmp::Ordering,
     net::{Ipv4Addr, SocketAddrV4},
     path::PathBuf,
 };
@@ -8,6 +9,7 @@ use std::{
 use borderust_core::{
     autostart,
     config::{Config, Settings},
+    device::Step,
     engine::Place,
     identity::Fingerprint,
     protocol::Edge,
@@ -90,7 +92,10 @@ pub enum Message {
 impl Window {
     pub fn new(commands: UnboundedSender<Command>, downloads: PathBuf) -> Self {
         Self {
-            status: Status::Preparing,
+            status: Status::Preparing {
+                step: Step::Connect,
+                slow: false,
+            },
             page: Page::Main,
             config: Config::default(),
             autostart: autostart::enabled(),
@@ -230,26 +235,7 @@ impl Window {
                 ),
                 vec![],
             ),
-            Status::Preparing => page(
-                tr!("Einen Moment …", "One moment …"),
-                if cfg!(windows) {
-                    tr!(
-                        "Maus und Tastatur werden vorbereitet.",
-                        "Preparing mouse and keyboard."
-                    )
-                } else {
-                    tr!(
-                        "Bestätige die Abfragen von KDE, falls welche erscheinen.",
-                        "Confirm the questions of KDE, if there are any."
-                    )
-                },
-                if cfg!(windows) {
-                    vec![]
-                } else {
-                    let again = tr!("Noch einmal fragen", "Ask again");
-                    vec![side_button(again, Command::Start)]
-                },
-            ),
+            Status::Preparing { step, slow } => preparing(*step, *slow),
             Status::Sharing(overview) => self.sharing(overview),
             Status::Paused => page(
                 tr!("Pausiert", "Paused"),
@@ -557,6 +543,82 @@ fn headline(overview: &Overview) -> (String, String) {
     (title, hint)
 }
 
+/// On Linux the desktop asks the user, so say what it is waiting for.
+fn preparing<'a>(now: Step, slow: bool) -> Element<'a, Message> {
+    let c = style::colors();
+    let title = tr!("Einen Moment …", "One moment …");
+    if cfg!(windows) {
+        let hint = tr!(
+            "Maus und Tastatur werden vorbereitet.",
+            "Preparing mouse and keyboard."
+        );
+        return page(title, hint, vec![]);
+    }
+    let line = |step, name: String| {
+        let (mark, mark_color, color) = match now.cmp(&step) {
+            Ordering::Greater => ("✓", c.signal, c.muted),
+            Ordering::Equal => ("●", c.accent, c.text),
+            Ordering::Less => ("○", c.muted, c.muted),
+        };
+        row![
+            text(mark).size(14).color(mark_color).width(16),
+            text(name).size(14).color(color),
+        ]
+        .spacing(8)
+        .into()
+    };
+    let steps = Column::with_children([
+        line(
+            Step::Connect,
+            tr!("Mit dem Desktop verbinden", "Connect to the desktop"),
+        ),
+        line(
+            Step::Read,
+            tr!("Maus und Tastatur lesen", "Read mouse and keyboard"),
+        ),
+        line(
+            Step::Control,
+            tr!("Maus und Tastatur steuern", "Control mouse and keyboard"),
+        ),
+    ]);
+    let mut body = column![
+        page(
+            title,
+            tr!(
+                "KDE fragt beim ersten Mal, ob Borderust das darf.",
+                "The first time, KDE asks whether Borderust may do this."
+            ),
+            vec![],
+        ),
+        card(steps),
+    ]
+    .spacing(18);
+    if slow {
+        let tip = if now == Step::Connect {
+            tr!(
+                "KDE antwortet nicht. Meist hilft es, sich ab- und wieder anzumelden.",
+                "KDE does not answer. Signing out and in again usually helps."
+            )
+        } else {
+            tr!(
+                "KDE wartet wohl auf deine Antwort. Das Fenster mit der Frage kann hinter \
+                 anderen oder auf einem anderen Bildschirm liegen.",
+                "KDE is probably waiting for your answer. The window with the question may be \
+                 behind others or on another screen."
+            )
+        };
+        let tip = text(tip).size(14).width(Length::Fill);
+        body = body.push(
+            container(tip)
+                .padding(14)
+                .style(style::framed(c.card, c.accent)),
+        );
+    }
+    let again = tr!("Noch einmal fragen", "Ask again");
+    body.push(buttons(vec![side_button(again, Command::Start)]))
+        .into()
+}
+
 fn compare_code<'a>(peer: &str, code: &'a str) -> Element<'a, Message> {
     let c = style::colors();
     let digits = container(
@@ -850,6 +912,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_slow_desktop_gets_an_explanation() {
+        const TIP: &str = "KDE antwortet nicht. Meist hilft es, sich ab- und wieder anzumelden.";
+        let (mut window, mut commands) = window();
+        let step = Step::Connect;
+        show(&mut window, Status::Preparing { step, slow: false });
+        assert!(simulator(window.view()).find(TIP).is_err());
+        show(&mut window, Status::Preparing { step, slow: true });
+        simulator(window.view()).find(TIP).unwrap();
+        click(&mut window, "Noch einmal fragen");
+        assert_eq!(commands.try_recv(), Ok(Command::Start));
+    }
+
+    #[test]
     fn a_typed_address_is_used() {
         let (mut window, mut commands) = window();
         let _ = window.update(Message::Address("192.168.1".into()));
@@ -910,6 +986,16 @@ mod tests {
                 "",
                 Page::Main,
                 Status::ChooseEdge { peer: peer() },
+            ),
+            (
+                "preparing",
+                "",
+                "",
+                Page::Main,
+                Status::Preparing {
+                    step: Step::Read,
+                    slow: true,
+                },
             ),
             ("home", "", "", Page::Main, sharing(Place::Home, one())),
             (

@@ -35,7 +35,7 @@ async fn pair(session: &mut Session, edge: Edge) -> String {
                 session.commands.send(Command::SameCode(true)).unwrap();
             }
             Status::ChooseEdge { .. } => session.commands.send(Command::Edge(edge)).unwrap(),
-            Status::Preparing => return seen,
+            Status::Preparing { .. } => return seen,
             Status::Failed(error) => panic!("{error}"),
             _ => {}
         }

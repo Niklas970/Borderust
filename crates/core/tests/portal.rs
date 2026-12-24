@@ -11,10 +11,10 @@ use std::{
 
 use borderust_core::{
     config::Settings,
-    device::{self, Watch},
+    device::{self, Step, Watch},
     protocol::Edge,
 };
-use tokio::time::timeout;
+use tokio::{sync::mpsc::unbounded_channel, time::timeout};
 
 /// Every pause and every change of the computers asks the desktop again.
 #[test]
@@ -36,7 +36,11 @@ fn the_desktop_answers_more_than_once() {
     let answered = runtime.block_on(async {
         for _ in 0..3 {
             let watch = Watch::new(vec![Edge::Right], &Settings::default());
-            let opened = timeout(Duration::from_secs(10), device::open(watch, dir.path())).await;
+            let (steps_in, mut steps) = unbounded_channel();
+            let opening = device::open(watch, dir.path(), steps_in);
+            let opened = timeout(Duration::from_secs(10), opening).await;
+            assert_eq!(steps.recv().await, Some(Step::Connect));
+            assert_eq!(steps.recv().await, Some(Step::Read));
             match opened {
                 Ok(answer) => assert!(answer.is_err()),
                 Err(_) => return false,
