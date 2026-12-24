@@ -29,7 +29,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     computer,
     desk::Desk,
-    frame, settings,
+    frame,
+    settings::{self, Area},
     shell::State,
     style::{self, BOLD},
 };
@@ -37,6 +38,7 @@ use crate::{
 pub struct Window {
     status: Status,
     page: Page,
+    pub area: Area,
     pub config: Config,
     pub autostart: bool,
     pub updates: Updates,
@@ -84,6 +86,8 @@ pub enum Message {
     Status(Status),
     Send(Command),
     Page(Page),
+    /// Of the settings.
+    Area(Area),
     /// Shows a value while it is still changing.
     Draft(Settings),
     /// Keeps what is shown.
@@ -113,6 +117,7 @@ impl Window {
                 slow: false,
             },
             page: Page::Main,
+            area: Area::Switching,
             config: Config::default(),
             autostart: autostart::enabled(),
             updates: Updates::Unknown,
@@ -161,6 +166,7 @@ impl Window {
                     self.send(Command::Check);
                 }
             }
+            Message::Area(area) => self.area = area,
             Message::Draft(settings) => self.config.settings = settings,
             Message::Save => self.send(Command::Settings(self.config.settings.clone())),
             Message::DraftFeel(who, feel) => {
@@ -1069,6 +1075,7 @@ mod tests {
     fn the_self_test_starts_with_its_page() {
         let (mut window, mut commands) = window();
         click(&mut window, "Einstellungen");
+        click(&mut window, "Programm");
         click(&mut window, "Prüfen");
         assert_eq!(commands.try_recv(), Ok(Command::Check));
         simulator(window.view()).find("Prüfung läuft …").unwrap();
@@ -1193,6 +1200,8 @@ mod tests {
             ),
             ("adjust", "", "", Page::Main, sharing(Place::Home, three())),
             ("settings", "", "", Page::Settings, Status::Paused),
+            ("settings-sharing", "", "", Page::Settings, Status::Paused),
+            ("settings-program", "", "", Page::Settings, Status::Paused),
             (
                 "settings-paper",
                 "paper",
@@ -1221,6 +1230,12 @@ mod tests {
             show(&mut window, Status::Config(config));
             show(&mut window, status);
             window.page = page;
+            window.area = match name {
+                "settings-paper" => Area::Looks,
+                "settings-sharing" => Area::Sharing,
+                "settings-program" => Area::Program,
+                _ => Area::Switching,
+            };
             if name == "adjust" {
                 let Status::Sharing(overview) = &window.status else {
                     unreachable!()

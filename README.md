@@ -86,7 +86,7 @@ Enter its address in the window. On at least one computer the firewall has to le
 
 ### Something does not work
 
-**Settings → Self-test** checks the network, the connection and what the desktop allows. **Copy report** puts the result and the latest errors into the clipboard, for example for an issue.
+**Settings → Program → Self-test** checks the network, the connection and what the desktop allows. **Copy report** puts the result and the latest errors into the clipboard, for example for an issue.
 
 ## Privacy
 

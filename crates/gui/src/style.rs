@@ -263,6 +263,22 @@ pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// One of several areas to choose from.
+pub fn tab(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let c = colors();
+        if chosen {
+            button::Style {
+                text_color: c.accent,
+                border: outline(c.accent),
+                ..secondary(theme, status)
+            }
+        } else {
+            secondary(theme, status)
+        }
+    }
+}
+
 /// A button that deletes something.
 pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
     let c = colors();
