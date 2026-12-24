@@ -17,8 +17,9 @@ use iced::{
 };
 
 use crate::{
+    focus,
     style::{self, BOLD, Name},
-    window::{Message, Page, Updates, Window, card, small_button},
+    window::{Message, Page, Updates, Window, card, small_button, styled_button},
 };
 
 const LONGEST_DELAY_MS: u16 = 1000;
@@ -76,12 +77,11 @@ pub fn view(window: &Window) -> Element<'_, Message> {
     let content = container(content).padding(iced::Padding::ZERO.right(14));
     let tabs = Area::ALL.map(|area| {
         let label = text(area.name()).size(13).font(BOLD).center();
-        button(label.width(Length::Fill))
+        let tab = button(label.width(Length::Fill))
             .width(Length::Fill)
             .padding([8, 4])
-            .style(style::tab(area == window.area))
-            .on_press(Message::Area(area))
-            .into()
+            .style(style::tab(area == window.area));
+        focus::press(tab, Message::Area(area))
     });
     column![
         row(tabs).spacing(8),
@@ -110,13 +110,12 @@ pub fn switch<'a>(
     on: bool,
     message: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
-    row![
-        described(label, hint),
-        toggler(on).size(20).on_toggle(message).style(style::toggle),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .into()
+    let other = message(!on);
+    let toggle = toggler(on).size(20).on_toggle(message).style(style::toggle);
+    row![described(label, hint), focus::switch(toggle, on, other)]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 fn described<'a>(label: String, hint: String) -> Element<'a, Message> {
@@ -127,17 +126,30 @@ fn described<'a>(label: String, hint: String) -> Element<'a, Message> {
     words.into()
 }
 
+fn beside(now: u16, step: u16, largest: u16, up: bool) -> u16 {
+    if up {
+        (now + step).min(largest)
+    } else {
+        now.saturating_sub(step)
+    }
+}
+
 /// A value with a slider below.
 pub fn sliding<'a>(
     label: String,
     value: String,
     slider: impl Into<Element<'a, Message>>,
+    // One step down or up.
+    step: impl Fn(bool) -> Message,
 ) -> Element<'a, Message> {
     let value = text(value).size(12).color(style::colors().muted);
     let head = row![text(label).size(14), space::horizontal(), value];
-    column![head.align_y(Alignment::Center), slider.into()]
-        .spacing(6)
-        .into()
+    column![
+        head.align_y(Alignment::Center),
+        focus::step(slider, Some(step(false)), Some(step(true)))
+    ]
+    .spacing(6)
+    .into()
 }
 
 fn list<'a, T: Clone + PartialEq + 'a>(
@@ -148,20 +160,24 @@ fn list<'a, T: Clone + PartialEq + 'a>(
     message: impl Fn(T) -> Message + 'a,
 ) -> Element<'a, Message> {
     let chosen = choices.iter().find(|c| c.value == *now).cloned();
+    let at = choices.iter().position(|c| c.value == *now);
+    let beside = |by: isize| {
+        let choice = choices.get(at?.checked_add_signed(by)?)?;
+        Some(message(choice.value.clone()))
+    };
+    let (less, more) = (beside(-1), beside(1));
     let list = pick_list(choices, chosen, move |choice: Choice<T>| {
         message(choice.value)
-    });
-    row![
-        described(label, hint),
-        list.text_size(13)
-            .padding([6, 10])
-            .width(210)
-            .style(style::list)
-            .menu_style(style::menu),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .into()
+    })
+    .text_size(13)
+    .padding([6, 10])
+    .width(210)
+    .style(style::list)
+    .menu_style(style::menu);
+    row![described(label, hint), focus::step(list, less, more)]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// A shortcut that can be changed by pressing another one.
@@ -189,7 +205,7 @@ pub fn shortcut<'a>(
     let record = Message::Record((!recording).then_some(who));
     let mut line = row![
         described(label, hint),
-        small_button(name, record).style(style::tab(recording)),
+        styled_button(name, record, style::tab(recording)),
     ];
     if now.is_some() && !recording {
         let clear = Message::Send(Command::Shortcut(who, None));
@@ -224,6 +240,10 @@ fn switching(window: &Window) -> Element<'_, Message> {
             .step(DELAY_STEP_MS)
             .on_release(Message::Save)
             .style(style::slide),
+            |up| {
+                let to = beside(delay, DELAY_STEP_MS, LONGEST_DELAY_MS, up);
+                change(settings, |s| s.edge_delay_ms = to)
+            },
         ),
         sliding(
             tr!("Ecken sperren", "Lock the corners"),
@@ -238,6 +258,10 @@ fn switching(window: &Window) -> Element<'_, Message> {
             .step(CORNER_STEP)
             .on_release(Message::Save)
             .style(style::slide),
+            |up| {
+                let to = beside(corner, CORNER_STEP, LARGEST_CORNER, up);
+                change(settings, |s| s.corner = to)
+            },
         ),
         list(
             tr!("Taste für den Rand", "Key for the edge"),
@@ -353,12 +377,11 @@ fn looks(settings: &Settings) -> Element<'_, Message> {
     ];
     let sample = |key: &'static str, color| {
         let chosen = settings.accent == key;
-        button(space())
+        let sample = button(space())
             .width(28)
             .height(28)
-            .style(style::swatch(color, chosen))
-            .on_press(change(settings, |s| key.clone_into(&mut s.accent)))
-            .into()
+            .style(style::swatch(color, chosen));
+        focus::press(sample, change(settings, |s| key.clone_into(&mut s.accent)))
     };
     let own = sample("", style::own_accent(&settings.look));
     let others = style::ACCENTS.map(|((key, _, _), color)| sample(key, color));
@@ -460,8 +483,8 @@ pub fn offer(update: &Update) -> Element<'_, Message> {
     let version = &update.version;
     let install = button(text(tr!("Installieren", "Install")).size(12).font(BOLD))
         .style(style::primary)
-        .padding([5, 10])
-        .on_press(Message::Install(update.clone()));
+        .padding([5, 10]);
+    let install = focus::press(install, Message::Install(update.clone()));
     let line = row![
         described(
             tr!("Version {version} ist da", "Version {version} is here"),
