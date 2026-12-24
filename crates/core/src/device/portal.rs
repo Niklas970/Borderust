@@ -42,7 +42,7 @@ use tokio::{
 use super::{CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
     config::SwitchKey,
-    desktop_entry,
+    desktop_entry, journal,
     keys::Held,
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
@@ -118,7 +118,7 @@ pub async fn open(watch: Watch, dir: &Path, steps: UnboundedSender<Step>) -> Res
                 if let Err(error) =
                     run(bus, &mut capture, &mut control, events_in, commands_out).await
                 {
-                    eprintln!("{error:#}");
+                    journal::note(format!("{error:#}"));
                 }
                 // The desktop keeps the sessions until they are closed.
                 let _ = capture.session.close().await;
@@ -195,7 +195,7 @@ async fn run(
                 }
                 // Happens after the emergency key. The next visit must work.
                 if let Err(error) = capture.enable().await {
-                    eprintln!("{error:#}");
+                    journal::note(format!("{error:#}"));
                 }
             }
             Some(_) = zones_changed.next() => {
@@ -270,7 +270,7 @@ impl Shortcut {
         tokio::spawn(async move {
             // Without the portal, or if the user declines, the edge still works.
             if let Err(error) = Self::listen(bus, key, used).await {
-                eprintln!("{error:#}");
+                journal::note(format!("{error:#}"));
             }
         })
     }

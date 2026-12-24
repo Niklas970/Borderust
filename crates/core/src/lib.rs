@@ -10,6 +10,7 @@ pub mod device;
 pub mod discovery;
 pub mod engine;
 pub mod identity;
+pub mod journal;
 pub mod keys;
 pub mod lang;
 pub mod link;

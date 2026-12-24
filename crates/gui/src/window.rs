@@ -12,6 +12,7 @@ use borderust_core::{
     device::Step,
     engine::Place,
     identity::Fingerprint,
+    journal,
     protocol::Edge,
     selftest::{Check, Outcome},
     session::{Command, DEFAULT_PORT, Status},
@@ -39,6 +40,8 @@ pub struct Window {
     pub updates: Updates,
     /// The answers of the last self-test. Nothing while it runs.
     checks: Option<Vec<Check>>,
+    /// The report about them is in the clipboard.
+    copied: bool,
     /// Asks once more before it is removed.
     removing: Option<Fingerprint>,
     /// An address typed by hand, in case the search finds nothing.
@@ -79,6 +82,7 @@ pub enum Message {
     Save,
     Autostart(bool),
     Removing(Option<Fingerprint>),
+    CopyReport,
     Address(String),
     Connect,
     LookForUpdate,
@@ -101,6 +105,7 @@ impl Window {
             autostart: autostart::enabled(),
             updates: Updates::Unknown,
             checks: None,
+            copied: false,
             removing: None,
             address: String::new(),
             bad_address: false,
@@ -127,6 +132,7 @@ impl Window {
                 self.page = page;
                 if page == Page::Check {
                     self.checks = None;
+                    self.copied = false;
                     self.send(Command::Check);
                 }
             }
@@ -134,9 +140,15 @@ impl Window {
             Message::Save => self.send(Command::Settings(self.config.settings.clone())),
             Message::Autostart(on) => {
                 if let Err(error) = autostart::set(on) {
-                    eprintln!("{error:#}");
+                    journal::note(format!("{error:#}"));
                 }
                 self.autostart = autostart::enabled();
+            }
+            Message::CopyReport => {
+                self.copied = true;
+                let checks = self.checks.as_deref().unwrap_or_default();
+                let report = journal::report(crate::VERSION, &self.config.settings, checks);
+                return iced::clipboard::write(report);
             }
             Message::Removing(who) => self.removing = who,
             Message::Address(address) => {
@@ -424,17 +436,39 @@ impl Window {
                 .into()
         };
         let list = Column::with_children(checks.iter().map(line)).spacing(14);
-        let again = button(
-            text(tr!("Noch einmal prüfen", "Check again"))
-                .size(14)
-                .font(BOLD),
-        )
-        .style(style::secondary)
-        .padding([9, 14])
-        .on_press(Message::Page(Page::Check));
-        column![head, scrollable(card(list)).height(Length::Shrink), again]
-            .spacing(18)
-            .into()
+        let action = |label: String, message| {
+            button(text(label).size(14).font(BOLD))
+                .style(style::secondary)
+                .padding([9, 14])
+                .on_press(message)
+        };
+        let copy = if self.copied {
+            tr!("Kopiert", "Copied")
+        } else {
+            tr!("Diagnose kopieren", "Copy report")
+        };
+        let actions = row![
+            action(
+                tr!("Noch einmal prüfen", "Check again"),
+                Message::Page(Page::Check)
+            ),
+            action(copy, Message::CopyReport),
+        ]
+        .spacing(10);
+        let hint = text(tr!(
+            "Die Diagnose hilft bei der Fehlersuche. Sie nennt Rechnernamen und lokale \
+             Adressen, aber nichts, was du getippt oder kopiert hast.",
+            "The report helps to find mistakes. It names computers and local addresses, \
+             but nothing you typed or copied."
+        ));
+        column![
+            head,
+            scrollable(card(list)).height(Length::Shrink),
+            actions,
+            hint.size(12).color(c.muted),
+        ]
+        .spacing(18)
+        .into()
     }
 }
 
@@ -909,6 +943,8 @@ mod tests {
             }]),
         );
         simulator(window.view()).find("Kein Kabel").unwrap();
+        click(&mut window, "Diagnose kopieren");
+        simulator(window.view()).find("Kopiert").unwrap();
     }
 
     #[test]
