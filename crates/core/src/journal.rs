@@ -115,6 +115,13 @@ mod tests {
 
     #[test]
     fn the_report_names_the_problem_but_not_the_user() {
+        // Old notes make room. Not a test of its own, because all tests share
+        // the notes.
+        for _ in 0..2 * LONGEST {
+            note("again");
+        }
+        assert_eq!(NOTES.lock().unwrap().len(), LONGEST);
+
         let home = std::env::home_dir().unwrap();
         note(format!("{} is missing", home.join("config.toml").display()));
         let check = Check {
@@ -127,14 +134,6 @@ mod tests {
         assert!(report.contains("- Network: No cable"));
         assert!(report.contains("config.toml is missing"));
         assert!(!report.contains(home.to_str().unwrap()));
-    }
-
-    #[test]
-    fn old_notes_make_room() {
-        for _ in 0..2 * LONGEST {
-            note("again");
-        }
-        assert_eq!(NOTES.lock().unwrap().len(), LONGEST);
     }
 
     #[test]
