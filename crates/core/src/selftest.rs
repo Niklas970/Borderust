@@ -240,6 +240,7 @@ mod tests {
             monitors: vec![],
             latency: None,
             can_wake: false,
+            transfer: None,
             version: None,
         };
         let facts = |state, found| Facts {

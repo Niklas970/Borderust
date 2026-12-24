@@ -7,7 +7,7 @@ use iced::{
     font::Weight,
     overlay::menu,
     theme,
-    widget::{button, container, pick_list, slider, text_input, toggler},
+    widget::{button, container, pick_list, progress_bar, slider, text_input, toggler},
 };
 
 pub const BOLD: Font = Font {
@@ -376,6 +376,15 @@ pub fn list(_: &Theme, status: pick_list::Status) -> pick_list::Style {
         handle_color: c.muted,
         background: c.well.into(),
         border: outline(if hot { c.accent } else { c.border }),
+    }
+}
+
+pub fn progress(_: &Theme) -> progress_bar::Style {
+    let c = colors();
+    progress_bar::Style {
+        background: c.border.into(),
+        bar: c.accent.into(),
+        border: iced::border::rounded(3),
     }
 }
 

@@ -98,7 +98,7 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 - Windows running as administrator and the Windows sign-in screen cannot be controlled.
 - Without a mouse attached, the pointer may be invisible on Windows.
 - Linux desktops other than KDE are untested.
-- Copied files: up to 50 files and 256 MB, no folders.
+- Copied files: up to 16 GB together, 1 GB unless you change it. Links inside folders are left out.
 - On Linux, fullscreen games do not lock the mouse. The delay at the edge helps.
 - Waking works over a cable and only if it is allowed in the BIOS and in the system.
 

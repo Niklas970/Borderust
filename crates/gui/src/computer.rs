@@ -2,13 +2,14 @@
 
 use borderust_core::{
     config::{Feel, Peer},
+    identity::Fingerprint,
     session::Command,
-    share::{Computer, LinkState},
+    share::{Computer, LinkState, Transfer},
     tr,
 };
 use iced::{
     Alignment, Element,
-    widget::{column, container, row, slider, space, text},
+    widget::{column, container, progress_bar, row, slider, space, text},
 };
 
 use crate::{
@@ -62,6 +63,9 @@ pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message>
         small_button(tr!("Anpassen", "Adjust"), Message::Open(Some(who)))
     });
     let mut body = column![line].spacing(12);
+    if let Some(transfer) = computer.transfer {
+        body = body.push(files(who, transfer));
+    }
     if let (true, Some(peer)) = (open, window.config.peer(who)) {
         body = body.push(options(window, peer, window.removing == Some(who)));
     }
@@ -69,6 +73,45 @@ pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message>
         .padding([8, 12])
         .style(style::framed(c.card, c.border))
         .into()
+}
+
+/// How far the copied files are.
+fn files<'a>(who: Fingerprint, transfer: Transfer) -> Element<'a, Message> {
+    let (done, total) = (transfer.done as f32, transfer.total as f32);
+    let (sent, all) = (size(done), size(total));
+    let words = if transfer.sending {
+        tr!(
+            "Schickt kopierte Dateien, {sent} von {all}",
+            "Sending copied files, {sent} of {all}"
+        )
+    } else {
+        tr!(
+            "Holt kopierte Dateien, {sent} von {all}",
+            "Receiving copied files, {sent} of {all}"
+        )
+    };
+    let words = text(words).size(12).color(style::colors().muted);
+    let cancel = Message::Send(Command::CancelTransfer(who));
+    let line = row![
+        words,
+        space::horizontal(),
+        small_button(tr!("Abbrechen", "Cancel"), cancel),
+    ];
+    let bar = progress_bar(0.0..=total, done)
+        .girth(6)
+        .style(style::progress);
+    column![line.align_y(Alignment::Center), bar]
+        .spacing(8)
+        .into()
+}
+
+fn size(bytes: f32) -> String {
+    let megabytes = bytes / 1_048_576.0;
+    if megabytes < 1000.0 {
+        format!("{megabytes:.0} MB")
+    } else {
+        format!("{:.1} GB", megabytes / 1024.0)
+    }
 }
 
 fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Message> {

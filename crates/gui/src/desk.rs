@@ -472,6 +472,7 @@ mod tests {
             monitors: vec![monitor(-2560, 2560, 1440), monitor(0, 1920, 1080)],
             latency: None,
             can_wake: false,
+            transfer: None,
             version: None,
         };
         Overview {

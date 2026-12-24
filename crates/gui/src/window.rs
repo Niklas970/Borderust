@@ -915,7 +915,7 @@ pub fn section<'a>(title: String) -> Element<'a, Message> {
 mod tests {
     use std::{path::Path, time::Duration};
 
-    use borderust_core::{config::Peer, identity::Identity, lang, screen::Rect};
+    use borderust_core::{config::Peer, identity::Identity, lang, screen::Rect, share::Transfer};
     use iced::advanced::{
         renderer::Headless,
         widget::operation::{Operation, Outcome as After, focusable},
@@ -972,6 +972,7 @@ mod tests {
             monitors: vec![monitor(0, 0, 1920, 1080)],
             latency: Some(Duration::from_micros(1400)),
             can_wake: true,
+            transfer: None,
             version: None,
         }
     }
@@ -1290,6 +1291,14 @@ mod tests {
             version: Some("99.0.0".into()),
             ..away()
         };
+        let receiving = Computer {
+            transfer: Some(Transfer {
+                sending: false,
+                done: 1_300_000_000,
+                total: 3_400_000_000,
+            }),
+            ..computer(PEER, Edge::Right)
+        };
         let checks = vec![
             check(Outcome::Good, PEER, "Verbunden, 1 ms."),
             check(Outcome::Bad, "laptop", "Nicht gefunden."),
@@ -1337,6 +1346,13 @@ mod tests {
                 "",
                 Page::Main,
                 sharing(Place::Home, vec![outdated]),
+            ),
+            (
+                "transfer",
+                "",
+                "",
+                Page::Main,
+                sharing(Place::Home, vec![receiving]),
             ),
             ("adjust", "", "", Page::Main, sharing(Place::Home, three())),
             ("settings", "", "", Page::Settings, Status::Paused),

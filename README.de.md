@@ -98,7 +98,7 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 - Fenster mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
 - Andere Linux-Desktops als KDE sind nicht getestet.
-- Kopierte Dateien: bis zu 50 Dateien und 256 MB, keine Ordner.
+- Kopierte Dateien: zusammen bis 16 GB, ohne Umstellung 1 GB. Verknüpfungen in Ordnern bleiben außen vor.
 - Unter Linux sperren Spiele im Vollbild die Maus nicht. Die Wartezeit am Rand hilft.
 - Aufwecken geht nur über Kabel und wenn es im BIOS und im System erlaubt ist.
 

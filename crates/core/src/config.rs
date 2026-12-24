@@ -77,6 +77,8 @@ pub struct Settings {
     pub clipboard: bool,
     /// Copied files travel with the clipboard.
     pub files: bool,
+    /// More than this is not sent, in megabytes.
+    pub largest_copy: u32,
     /// How long the mouse has to push against the edge.
     pub edge_delay_ms: u16,
     /// No handover this close to a corner, in pixels.
@@ -109,6 +111,7 @@ impl Default for Settings {
             keyboard: true,
             clipboard: true,
             files: true,
+            largest_copy: 1024,
             edge_delay_ms: 0,
             corner: 0,
             hold_key: HoldKey::None,
