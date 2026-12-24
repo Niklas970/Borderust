@@ -48,6 +48,18 @@ impl Default for Feel {
     }
 }
 
+/// Has to be held to push the mouse over the edge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldKey {
+    #[default]
+    None,
+    Ctrl,
+    Alt,
+    Shift,
+    /// The Windows key, called Meta by KDE.
+    Meta,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
     /// Like the system.
@@ -69,6 +81,7 @@ pub struct Settings {
     pub edge_delay_ms: u16,
     /// No handover this close to a corner, in pixels.
     pub corner: u16,
+    pub hold_key: HoldKey,
     /// No handover while a game or a film fills the screen. Windows only.
     pub fullscreen_lock: bool,
     /// Brings the mouse to the peer visited last, and back again.
@@ -98,6 +111,7 @@ impl Default for Settings {
             files: true,
             edge_delay_ms: 0,
             corner: 0,
+            hold_key: HoldKey::None,
             fullscreen_lock: true,
             switch_key: None,
             lock_together: false,

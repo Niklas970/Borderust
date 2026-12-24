@@ -33,7 +33,7 @@
 - **Pairing by code.** Both computers find each other in the network and show the same six digits. There are no addresses or keys to type.
 - **Encrypted.** From then on Borderust accepts only paired computers.
 - **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches.
-- **No switching by accident.** Set a delay at the edge, lock the corners, or let fullscreen games keep the mouse (Windows).
+- **No switching by accident.** Set a delay at the edge or a key to hold, lock the corners, or let fullscreen games keep the mouse (Windows).
 - **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own.
 - **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer.
 - **Locks, wakes and keeps awake.** Lock all computers together, keep the others awake while you work on one, and wake a sleeping one over the network.

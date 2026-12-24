@@ -41,8 +41,9 @@ use tokio::{
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
+    config::HoldKey,
     desktop_entry, journal,
-    keys::{Combination, Held},
+    keys::{Combination, Held, in_mask},
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
     tr,
@@ -53,6 +54,8 @@ const CAPTURE_TOKEN: &str = "portal-capture-2.token";
 const CONTROL_TOKEN: &str = "portal-control-2.token";
 /// Pulling back this many pixels ends the pushing against the edge.
 const PULL_BACK: f32 = 3.0;
+/// How long the desktop may take to say which keys are held.
+const MODIFIER_TIMEOUT: Duration = Duration::from_millis(200);
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Linux button codes, see linux/input-event-codes.h.
@@ -156,20 +159,23 @@ async fn run(
                     continue;
                 };
                 let corner = capture.watch.corner.into();
-                if std::mem::take(&mut capture.called) || capture.watch.delay.is_zero() {
-                    capture.last_edge = Some(edge);
-                    events.send(CaptureEvent::Crossed { edge, position })?;
+                if std::mem::take(&mut capture.called) {
+                    capture.cross(edge, position, &events)?;
                 } else if capture.screen.in_corner(edge, position, corner) {
                     capture.release(None).await?;
                 } else {
+                    let ask = capture.watch.hold_key != HoldKey::None;
                     let until = Instant::now() + capture.watch.delay;
-                    capture.pushing = Some(Push { edge, position, until, pulled: 0.0 });
+                    let push = Push { edge, position, until, pulled: 0.0, ask };
+                    capture.push(push, &events).await?;
                 }
             }
             () = sleep_until(pushed_until.unwrap_or_else(Instant::now)), if pushed_until.is_some() => {
-                if let Some(Push { edge, position, .. }) = capture.pushing.take() {
-                    capture.last_edge = Some(edge);
-                    events.send(CaptureEvent::Crossed { edge, position })?;
+                match capture.pushing.take() {
+                    // The desktop did not say what is held.
+                    Some(Push { ask: true, .. }) => capture.release(None).await?,
+                    Some(Push { edge, position, .. }) => capture.cross(edge, position, &events)?,
+                    None => {}
                 }
             }
             Some(edge) = switch.recv() => {
@@ -183,11 +189,13 @@ async fn run(
                 if capture.active.is_some() && capture.active == signal.activation_id() {
                     capture.active = None;
                     capture.pushing = None;
+                    capture.modifiers = None;
                     events.send(CaptureEvent::Stopped)?;
                 }
             }
             Some(_) = disabled.next() => {
                 capture.pushing = None;
+                capture.modifiers = None;
                 if capture.active.take().is_some() {
                     events.send(CaptureEvent::Stopped)?;
                 }
@@ -203,7 +211,14 @@ async fn run(
             }
             event = capture.events.next() => {
                 let event = event.with_context(|| tr!("KDE hat die Mausabfrage beendet", "KDE stopped reading the mouse"))?;
-                match capture.translate(event?)? {
+                let event = event?;
+                if let EiEvent::KeyboardModifiers(event) = &event {
+                    capture.modifiers = Some(event.depressed);
+                    if let Some(push) = capture.pushing.take() {
+                        capture.push(push, &events).await?;
+                    }
+                }
+                match capture.translate(event)? {
                     Some(CaptureEvent::Stopped) => {
                         capture.release(None).await?;
                         events.send(CaptureEvent::Stopped)?;
@@ -264,6 +279,8 @@ struct Push {
     position: f32,
     until: Instant,
     pulled: f32,
+    /// It is not yet known whether the right key is held.
+    ask: bool,
 }
 
 /// Asks the desktop for the shortcuts.
@@ -344,6 +361,9 @@ struct Capture {
     /// Identifies the running visit.
     active: Option<u32>,
     pushing: Option<Push>,
+    /// What is held since the pointer hit the edge. The desktop sends it at the
+    /// same time, but on another way.
+    modifiers: Option<u32>,
     /// Where the mouse goes once it is back, because a shortcut said so.
     next: Option<Edge>,
     /// A shortcut sent the mouse to the edge.
@@ -379,6 +399,7 @@ impl Capture {
             screen,
             active: None,
             pushing: None,
+            modifiers: None,
             next: None,
             called: false,
             last_edge: None,
@@ -519,6 +540,32 @@ impl Capture {
         self.release(None).await
     }
 
+    /// The pointer hit the edge and may go on, now or later.
+    async fn push(&mut self, mut push: Push, events: &UnboundedSender<CaptureEvent>) -> Result<()> {
+        if push.ask {
+            match self.modifiers {
+                Some(mask) if in_mask(self.watch.hold_key, mask) => push.ask = false,
+                Some(_) => return self.release(None).await,
+                None => push.until = push.until.max(Instant::now() + MODIFIER_TIMEOUT),
+            }
+        }
+        if push.ask || push.until > Instant::now() {
+            self.pushing = Some(push);
+            return Ok(());
+        }
+        self.cross(push.edge, push.position, events)
+    }
+
+    fn cross(
+        &mut self,
+        edge: Edge,
+        position: f32,
+        events: &UnboundedSender<CaptureEvent>,
+    ) -> Result<()> {
+        self.last_edge = Some(edge);
+        Ok(events.send(CaptureEvent::Crossed { edge, position })?)
+    }
+
     async fn enable(&self) -> Result<()> {
         self.portal
             .enable(&self.session, Default::default())
@@ -528,6 +575,7 @@ impl Capture {
 
     async fn release(&mut self, at: Option<Point>) -> Result<()> {
         self.pushing = None;
+        self.modifiers = None;
         self.held.clear();
         // Without an active visit there is nothing to release.
         let Some(id) = self.active.take() else {
