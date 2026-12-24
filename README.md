@@ -36,6 +36,7 @@
 - **No switching by accident.** Set a delay at the edge or a key to hold, lock the corners, or let fullscreen games keep the mouse (Windows).
 - **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own.
 - **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer, and which part of which screen leads there.
+- **Shows where the mouse is.** If you like, the screens it has left get darker, until it comes back or somebody uses that computer directly.
 - **Locks, wakes and keeps awake.** Lock all computers together, keep the others awake while you work on one, and wake a sleeping one over the network.
 - **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.
 - **Dragging stays safe.** The mouse does not switch while a button is held.

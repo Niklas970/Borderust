@@ -98,6 +98,8 @@ pub struct Settings {
     pub lock_together: bool,
     /// Working on one computer keeps the others awake.
     pub keep_awake: bool,
+    /// How dark the screens get while the mouse is elsewhere, in percent.
+    pub dim: u8,
     /// Say on the screen where the mouse went.
     pub notice: bool,
     pub language: Language,
@@ -122,6 +124,7 @@ impl Default for Settings {
             switch_key: None,
             lock_together: false,
             keep_awake: true,
+            dim: 0,
             notice: true,
             language: Language::System,
             look: String::new(),

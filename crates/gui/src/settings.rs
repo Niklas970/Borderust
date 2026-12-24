@@ -25,6 +25,9 @@ use crate::{
 const LONGEST_DELAY_MS: u16 = 1000;
 const DELAY_STEP_MS: u16 = 50;
 const LARGEST_CORNER: u16 = 200;
+/// Something has to stay visible.
+const DARKEST: u8 = 80;
+const DIM_STEP: u8 = 10;
 const CORNER_STEP: u16 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +313,30 @@ fn switching(window: &Window) -> Element<'_, Message> {
         ),
         settings.notice,
         |on| change(settings, |s| s.notice = on),
+    ));
+    let dim = settings.dim;
+    body = body.push(sliding(
+        tr!(
+            "Bildschirme ohne Maus abdunkeln",
+            "Darken screens without the mouse"
+        ),
+        if dim == 0 {
+            tr!("aus", "off")
+        } else {
+            format!("{dim} %")
+        },
+        slider(0..=DARKEST, dim, |v| draft(settings, |s| s.dim = v))
+            .step(DIM_STEP)
+            .on_release(Message::Save)
+            .style(style::slide),
+        |up| {
+            let to = if up {
+                (dim + DIM_STEP).min(DARKEST)
+            } else {
+                dim.saturating_sub(DIM_STEP)
+            };
+            change(settings, |s| s.dim = to)
+        },
     ));
     card(body)
 }

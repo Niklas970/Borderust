@@ -71,6 +71,8 @@ struct Computer {
     clipboard: Shared,
     active: watch::Sender<bool>,
     kept_awake: UnboundedReceiver<()>,
+    dimmed: watch::Receiver<u8>,
+    used: UnboundedSender<()>,
     task: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -114,7 +116,11 @@ impl Computer {
         };
         let (active, active_out) = watch::channel(false);
         let (keep_awake, kept_awake) = unbounded_channel();
+        let (dim, dimmed) = watch::channel(0);
+        let (used, used_out) = unbounded_channel();
         let tools = Tools {
+            dim,
+            used: used_out,
             clipboard: Some(clipboard(&clipboard_content)),
             locked: unbounded_channel().1,
             active: active_out,
@@ -136,6 +142,8 @@ impl Computer {
             clipboard: clipboard_content,
             active,
             kept_awake,
+            dimmed,
+            used,
             task: tokio::spawn(task),
         }
     }
@@ -346,6 +354,44 @@ async fn working_here_keeps_the_others_awake() {
     // Being kept awake is not the same as being used.
     let back = timeout(Duration::from_secs(3), a.kept_awake.recv());
     assert!(back.await.is_err());
+}
+
+#[tokio::test]
+async fn only_the_screen_with_the_mouse_is_bright() {
+    async fn is(computer: &mut Computer, percent: u8) {
+        let dimmed = computer.dimmed.wait_for(|now| *now == percent);
+        timeout(Duration::from_secs(5), dimmed)
+            .await
+            .expect("not dimmed")
+            .unwrap();
+    }
+
+    let (mut a, mut b) = pair().await;
+    for computer in [&mut a, &mut b] {
+        let mut config = computer.config.clone();
+        config.settings.dim = 50;
+        // Shows that the settings have arrived.
+        config.settings.edge_delay_ms = 50;
+        computer.orders.send(Order::Configure(config)).unwrap();
+        computer.commands.recv().await;
+        assert_eq!(*computer.dimmed.borrow(), 0);
+    }
+    a.cross(Edge::Right);
+    is(&mut a, 50).await;
+    b.next().await;
+    // Captured movements are no use of this computer.
+    a.used.send(()).unwrap();
+    a.send(CaptureEvent::Motion { dx: -50.0, dy: 0.0 });
+    is(&mut a, 0).await;
+    is(&mut b, 50).await;
+    // Somebody takes the other mouse.
+    b.used.send(()).unwrap();
+    is(&mut b, 0).await;
+
+    a.cross(Edge::Right);
+    is(&mut a, 50).await;
+    b.port.close().await;
+    is(&mut a, 0).await;
 }
 
 #[tokio::test]

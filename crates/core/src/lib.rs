@@ -8,6 +8,7 @@ pub mod config;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
 pub mod device;
+pub mod dim;
 pub mod discovery;
 pub mod engine;
 pub mod identity;

@@ -144,6 +144,10 @@ pub struct Tools {
     pub locked: UnboundedReceiver<()>,
     /// Whether somebody uses this computer.
     pub active: watch::Receiver<bool>,
+    /// How dark the screens of this computer are, in percent.
+    pub dim: watch::Sender<u8>,
+    /// Somebody uses this computer although it is dark.
+    pub used: UnboundedReceiver<()>,
     /// Keeps this computer awake for a while.
     pub keep_awake: UnboundedSender<()>,
     /// For files that arrive with the clipboard.
@@ -265,6 +269,8 @@ struct Share<W> {
     inbox: Inbox,
     watcher: W,
     last: Option<Overview>,
+    /// The mouse went from here to another computer.
+    elsewhere: bool,
     /// The last use of the mouse that came through the capture. While it is
     /// away, the desktop may not count it.
     used: Option<Instant>,
@@ -287,6 +293,8 @@ pub async fn run(
     // The original stays here, `tools` only needs the rest.
     let (_, nothing) = unbounded_channel();
     let mut locked = std::mem::replace(&mut tools.locked, nothing);
+    let (_, nothing) = unbounded_channel();
+    let mut used = std::mem::replace(&mut tools.used, nothing);
     let mut share = Share {
         engine: Engine::new(mouse.screen),
         commands: mouse.commands,
@@ -297,6 +305,7 @@ pub async fn run(
         inbox,
         watcher,
         last: None,
+        elsewhere: false,
         used: None,
         told_active: None,
     };
@@ -342,6 +351,10 @@ pub async fn run(
                 Order::CancelTransfer(who) => share.cancel_transfer(who),
                 Order::UpdateOthers => share.send_all(&Message::Update).await,
             },
+            // While the mouse is away, this is only its own movement.
+            Some(()) = used.recv(), if share.engine.place() == Place::Home => {
+                share.elsewhere = false;
+            }
             Some(()) = locked.recv() => {
                 if share.config.settings.lock_together {
                     share.send_all(&Message::Lock).await;
@@ -350,6 +363,7 @@ pub async fn run(
             () = sleep(PROGRESS_INTERVAL), if share.is_transferring() => {}
             _ = clock.tick() => share.tell_active().await,
         }
+        share.dim();
         share.report();
     }
 }
@@ -386,6 +400,11 @@ impl<W: FnMut(Event)> Share<W> {
         }
         // Whoever moves on wants to paste over there what was copied here.
         let after = self.engine.place();
+        match (before, after) {
+            (_, Place::Away(_)) | (Place::Visited(_), Place::Home) => self.elsewhere = true,
+            (_, Place::Visited(_)) | (Place::Away(_), Place::Home) => self.elsewhere = false,
+            (Place::Home, Place::Home) => {}
+        }
         match (before, after) {
             (_, Place::Away(edge)) | (Place::Visited(edge), Place::Home) if before != after => {
                 self.send_clipboard(edge);
@@ -568,6 +587,8 @@ impl<W: FnMut(Event)> Share<W> {
             let link = self.links.swap_remove(at);
             journal::note(format!("connection lost at the {:?} edge", link.edge));
             self.handle(Input::LinkLost(link.edge)).await;
+            // Nobody else is left who could have the mouse.
+            self.elsewhere &= !self.links.is_empty();
         }
     }
 
@@ -575,6 +596,19 @@ impl<W: FnMut(Event)> Share<W> {
         for link in &mut self.links {
             let _ = link.sender.send(message).await;
         }
+    }
+
+    fn dim(&self) {
+        let percent = if self.elsewhere {
+            self.settings().dim
+        } else {
+            0
+        };
+        self.tools.dim.send_if_modified(|now| {
+            let changes = *now != percent;
+            *now = percent;
+            changes
+        });
     }
 
     fn is_transferring(&self) -> bool {

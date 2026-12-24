@@ -26,6 +26,7 @@ use crate::{
     clipboard::Clipboard,
     config::{Config, Feel, Peer, Settings},
     device::{self, Mouse, Step, Watch},
+    dim,
     discovery::Discovery,
     identity::{Fingerprint, Identity},
     journal,
@@ -454,7 +455,10 @@ impl Job<'_> {
             () = self.stop.notified() => return Ok(()),
         };
         let clipboard = Clipboard::open().inspect_err(|error| journal::note(format!("{error:#}")));
+        let (dim, used) = dim::start();
         let tools = Tools {
+            dim,
+            used,
             clipboard: clipboard.ok(),
             locked: lock::watch(),
             active: awake::active(),
