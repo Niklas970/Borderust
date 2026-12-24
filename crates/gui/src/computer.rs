@@ -3,6 +3,8 @@
 use borderust_core::{
     config::{Feel, Peer},
     identity::Fingerprint,
+    protocol::Edge,
+    screen::{Passage, Rect, Screen},
     session::Command,
     share::{Computer, LinkState, Transfer},
     tr,
@@ -13,7 +15,7 @@ use iced::{
 };
 
 use crate::{
-    settings,
+    settings::{self, Choice},
     style::{self, BOLD},
     window::{Message, Window, small_button, styled_button},
 };
@@ -147,7 +149,7 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
         let remove = tr!("Entfernen", "Remove");
         end.push(small_button(remove, Message::Removing(Some(who))))
     };
-    column![
+    let mut body = column![
         settings::sliding(
             tr!("Tempo der Maus dort", "Speed of the mouse there"),
             format!("{:.0} %", feel.speed * 100.0),
@@ -170,8 +172,96 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
             ),
             peer.shortcut.as_ref(),
         ),
-        end,
+        way(window, peer),
     ]
-    .spacing(12)
+    .spacing(12);
+    if let Some(passage) = peer.passage {
+        body = body.push(part(who, peer.edge, passage));
+    }
+    body.push(end).into()
+}
+
+/// Which monitor leads to the computer.
+fn way<'a>(window: &Window, peer: &Peer) -> Element<'a, Message> {
+    let who = peer.fingerprint;
+    let screen = Screen::new(window.monitors().to_vec());
+    let is_free = |m: &&Rect| screen.as_ref().is_ok_and(|s| s.is_free(peer.edge, m));
+    let all = Choice {
+        value: None,
+        label: tr!("Der ganze Rand", "The whole edge"),
+    };
+    let monitors = window.monitors();
+    let parts = monitors.iter().zip(1..).filter(|(m, _)| is_free(m));
+    let parts = parts.map(|(monitor, number)| Choice {
+        value: Some(*monitor),
+        label: if monitors.len() == 1 {
+            tr!("Ein Teil", "A part")
+        } else {
+            tr!("Bildschirm {number}", "Screen {number}")
+        },
+    });
+    settings::list(
+        tr!("Übergang", "Way over"),
+        tr!(
+            "Wo die Maus diesen Rechner verlässt.",
+            "Where the mouse leaves this computer."
+        ),
+        [all].into_iter().chain(parts).collect(),
+        &peer.passage.map(|p| p.monitor),
+        move |monitor| {
+            let passage = monitor.map(|monitor| Passage {
+                start: 0.0,
+                end: 1.0,
+                monitor,
+            });
+            Message::Send(Command::Passage(who, passage))
+        },
+    )
+}
+
+/// Where on this monitor the way begins and ends.
+fn part<'a>(who: Fingerprint, edge: Edge, passage: Passage) -> Element<'a, Message> {
+    /// A shorter way would be hard to hit.
+    const SHORTEST: f32 = 0.1;
+    const STEP: f32 = 0.05;
+    let (first, last) = match edge {
+        Edge::Left | Edge::Right => (tr!("Von oben", "From the top"), tr!("Bis", "To")),
+        Edge::Top | Edge::Bottom => (tr!("Von links", "From the left"), tr!("Bis", "To")),
+    };
+    let percent = |value: f32| format!("{:.0} %", value * 100.0);
+    let round = |value: f32| (value / STEP).round() * STEP;
+    let start = move |value: f32| Passage {
+        start: round(value).clamp(0.0, passage.end - SHORTEST),
+        ..passage
+    };
+    let end = move |value: f32| Passage {
+        end: round(value).clamp(passage.start + SHORTEST, 1.0),
+        ..passage
+    };
+    let save = move |passage| Message::Send(Command::Passage(who, Some(passage)));
+    let by = |up| if up { STEP } else { -STEP };
+    let slide = |now, change: Box<dyn Fn(f32) -> Passage>| {
+        slider(0.0..=1.0, now, move |value| {
+            Message::DraftPassage(who, change(value))
+        })
+        .step(STEP)
+        .on_release(Message::SavePassage(who))
+        .style(style::slide)
+    };
+    row![
+        settings::sliding(
+            first,
+            percent(passage.start),
+            slide(passage.start, Box::new(start)),
+            |up| save(start(passage.start + by(up))),
+        ),
+        settings::sliding(
+            last,
+            percent(passage.end),
+            slide(passage.end, Box::new(end)),
+            |up| save(end(passage.end + by(up))),
+        ),
+    ]
+    .spacing(24)
     .into()
 }

@@ -37,6 +37,7 @@ use crate::{
     notice,
     pairing::{self, Ask},
     protocol::Edge,
+    screen::Passage,
     selftest::{self, Check, Facts},
     share::{self, Event, Order, Overview, Tools},
     tls::Trust,
@@ -101,6 +102,8 @@ pub enum Command {
     Arrange(Fingerprint, Edge),
     /// How the own mouse behaves on a peer.
     Feel(Fingerprint, Feel),
+    /// The part of the edge that leads to a peer. Nothing for all of it.
+    Passage(Fingerprint, Option<Passage>),
     /// The keys that bring the mouse to a peer, or to the one visited last.
     Shortcut(Option<Fingerprint>, Option<Combination>),
     Remove(Fingerprint),
@@ -203,6 +206,11 @@ async fn run(
                     Some(Command::Feel(who, feel)) => store.change(|config| {
                         if let Some(peer) = config.peer_mut(who) {
                             peer.feel = feel;
+                        }
+                    }),
+                    Some(Command::Passage(who, passage)) => store.change(|config| {
+                        if let Some(peer) = config.peer_mut(who) {
+                            peer.passage = passage;
                         }
                     }),
                     Some(Command::Shortcut(who, keys)) => {

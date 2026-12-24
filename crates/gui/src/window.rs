@@ -14,6 +14,7 @@ use borderust_core::{
     identity::Fingerprint,
     journal,
     protocol::Edge,
+    screen::{Passage, Rect},
     selftest::{Check, Outcome},
     session::{Command, DEFAULT_PORT, Status},
     share::{Computer, LinkState, Overview},
@@ -103,6 +104,8 @@ pub enum Message {
     /// The same for the mouse on one computer.
     DraftFeel(Fingerprint, Feel),
     SaveFeel(Fingerprint),
+    DraftPassage(Fingerprint, Passage),
+    SavePassage(Fingerprint),
     Open(Option<Fingerprint>),
     Record(Option<Option<Fingerprint>>),
     Key(keyboard::Event),
@@ -192,6 +195,16 @@ impl Window {
             Message::SaveFeel(who) => {
                 if let Some(peer) = self.config.peer(who) {
                     self.send(Command::Feel(who, peer.feel));
+                }
+            }
+            Message::DraftPassage(who, passage) => {
+                if let Some(peer) = self.config.peer_mut(who) {
+                    peer.passage = Some(passage);
+                }
+            }
+            Message::SavePassage(who) => {
+                if let Some(peer) = self.config.peer(who) {
+                    self.send(Command::Passage(who, peer.passage));
                 }
             }
             Message::Record(shortcut) => self.recording = shortcut,
@@ -328,6 +341,14 @@ impl Window {
         Task::perform(work, move |answer| {
             Message::Checked(quietly, answer.map_err(|error| format!("{error:#}")))
         })
+    }
+
+    /// Of this computer.
+    pub fn monitors(&self) -> &[Rect] {
+        match &self.status {
+            Status::Sharing(overview) => &overview.monitors,
+            _ => &[],
+        }
     }
 
     /// For the tray.
@@ -488,25 +509,27 @@ impl Window {
         for computer in shown {
             rows = rows.push(computer::view(self, computer));
         }
-        column![
-            page(title, hint, vec![]),
-            Desk { overview }.view(),
-            text(tr!(
-                "Zieh einen Rechner auf die Seite, auf der er steht.",
-                "Drag a computer to the side on which it stands."
-            ))
-            .size(12)
-            .color(style::colors().muted)
-            .width(Length::Fill)
-            .center(),
-            rows,
-            buttons(vec![
+        let desk = Desk {
+            overview,
+            config: &self.config,
+        };
+        let page = column![page(title, hint, vec![]), desk.view()].spacing(14);
+        // The settings of one computer need the room.
+        if alone.is_some() {
+            return page.push(rows).into();
+        }
+        let tip = text(tr!(
+            "Zieh einen Rechner auf die Seite, auf der er steht.",
+            "Drag a computer to the side on which it stands."
+        ));
+        let tip = tip.size(12).color(style::colors().muted);
+        page.push(tip.width(Length::Fill).center())
+            .push(rows)
+            .push(buttons(vec![
                 side_button(tr!("Pausieren", "Pause"), Command::Pause),
                 side_button(tr!("Rechner hinzufügen", "Add computer"), PAIR),
-            ]),
-        ]
-        .spacing(14)
-        .into()
+            ]))
+            .into()
     }
 
     fn check_page(&self) -> Element<'_, Message> {
@@ -915,7 +938,7 @@ pub fn section<'a>(title: String) -> Element<'a, Message> {
 mod tests {
     use std::{path::Path, time::Duration};
 
-    use borderust_core::{config::Peer, identity::Identity, lang, screen::Rect, share::Transfer};
+    use borderust_core::{config::Peer, identity::Identity, lang, share::Transfer};
     use iced::advanced::{
         renderer::Headless,
         widget::operation::{Operation, Outcome as After, focusable},
@@ -994,6 +1017,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
             feel: Feel::default(),
+            passage: None,
             shortcut: None,
         };
         let peers = vec![peer];
@@ -1398,6 +1422,11 @@ mod tests {
                 };
                 let first = overview.computers[0].clone();
                 show(&mut window, known(&first));
+                window.config.peers[0].passage = Some(Passage {
+                    start: 0.2,
+                    end: 0.8,
+                    monitor: window.monitors()[1],
+                });
                 window.open = Some(first.fingerprint);
             }
             let view = window.view();

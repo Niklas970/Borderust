@@ -50,9 +50,9 @@ impl Area {
 
 /// Something to choose from a list.
 #[derive(Debug, Clone, PartialEq)]
-struct Choice<T> {
-    value: T,
-    label: String,
+pub struct Choice<T> {
+    pub value: T,
+    pub label: String,
 }
 
 impl<T> fmt::Display for Choice<T> {
@@ -152,7 +152,7 @@ pub fn sliding<'a>(
     .into()
 }
 
-fn list<'a, T: Clone + PartialEq + 'a>(
+pub fn list<'a, T: Clone + PartialEq + 'a>(
     label: String,
     hint: String,
     choices: Vec<Choice<T>>,

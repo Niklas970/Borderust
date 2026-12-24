@@ -10,7 +10,7 @@ use crate::{
     config::{Config, HoldKey},
     keys::{Combination, Held},
     protocol::{Button, Edge, Key},
-    screen::{Point, Screen},
+    screen::{Passage, Point, Screen},
 };
 
 #[cfg(target_os = "linux")]
@@ -33,6 +33,8 @@ pub enum Step {
 pub struct Watch {
     /// The sides on which a peer stands.
     pub edges: Vec<Edge>,
+    /// Those that only partly lead to the peer.
+    pub passages: Vec<(Edge, Passage)>,
     /// The keyboard goes along.
     pub keyboard: bool,
     /// How long the mouse has to push against the edge.
@@ -55,6 +57,7 @@ impl Watch {
         let peers = peers.filter_map(|p| Some((p.shortcut.clone()?, Some(p.edge))));
         Self {
             edges: config.peers.iter().map(|p| p.edge).collect(),
+            passages: config.passages(),
             keyboard: settings.keyboard,
             delay: Duration::from_millis(settings.edge_delay_ms.into()),
             corner: settings.corner,

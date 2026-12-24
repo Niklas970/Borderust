@@ -5,7 +5,7 @@ use std::{fs, net::SocketAddrV4, path::Path};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::{identity::Fingerprint, keys::Combination, protocol::Edge, tr};
+use crate::{identity::Fingerprint, keys::Combination, protocol::Edge, screen::Passage, tr};
 
 const FILE: &str = "config.toml";
 
@@ -25,6 +25,9 @@ pub struct Peer {
     pub mac: Option<[u8; 6]>,
     #[serde(default)]
     pub feel: Feel,
+    /// The way there, if it is not the whole edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage: Option<Passage>,
     /// Brings the mouse to this peer, and back again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<Combination>,
@@ -211,10 +214,17 @@ impl Config {
             return;
         };
         for peer in &mut self.peers {
-            if peer.fingerprint == who {
-                peer.edge = edge;
+            let new = if peer.fingerprint == who {
+                edge
             } else if peer.edge == edge {
-                peer.edge = old;
+                old
+            } else {
+                continue;
+            };
+            if peer.edge != new {
+                peer.edge = new;
+                // It belongs to the old edge.
+                peer.passage = None;
             }
         }
     }
@@ -231,6 +241,11 @@ impl Config {
                 *shortcut = None;
             }
         }
+    }
+
+    pub fn passages(&self) -> Vec<(Edge, Passage)> {
+        let peers = self.peers.iter();
+        peers.filter_map(|p| Some((p.edge, p.passage?))).collect()
     }
 
     pub fn peer(&self, who: Fingerprint) -> Option<&Peer> {
@@ -306,6 +321,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: Some([1, 2, 3, 4, 5, 6]),
             feel: Feel::default(),
+            passage: None,
             shortcut: None,
         }
     }

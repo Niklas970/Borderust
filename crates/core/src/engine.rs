@@ -7,7 +7,7 @@ use crate::{
     config::Feel,
     device::{CaptureEvent, DeviceCommand},
     protocol::{Button, Edge, Key, Message, Motion},
-    screen::{MARGIN, Point, Screen},
+    screen::{MARGIN, Passage, Point, Screen},
 };
 
 #[derive(Debug)]
@@ -54,6 +54,7 @@ enum State {
 
 pub struct Engine {
     screen: Screen,
+    passages: Vec<(Edge, Passage)>,
     linked: Vec<Edge>,
     last_turn: u32,
     state: State,
@@ -65,6 +66,7 @@ impl Engine {
     pub fn new(screen: Screen) -> Self {
         Self {
             screen,
+            passages: vec![],
             linked: vec![],
             last_turn: 0,
             state: State::Local,
@@ -82,6 +84,12 @@ impl Engine {
 
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    /// Where the ways to the peers are, for those that do not get a whole edge.
+    pub fn set_passages(&mut self, passages: Vec<(Edge, Passage)>) {
+        self.screen = self.screen.with_passages(&passages);
+        self.passages = passages;
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
@@ -105,6 +113,7 @@ impl Engine {
 
     fn captured(&mut self, event: CaptureEvent) -> Vec<Output> {
         if let CaptureEvent::ScreenChanged(screen) = event {
+            let screen = screen.with_passages(&self.passages);
             if let State::Visited { edge, pointer, .. } = &mut self.state {
                 *pointer = screen.nearest_inside(*pointer, *edge);
             }
