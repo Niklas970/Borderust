@@ -8,7 +8,7 @@ use std::{
 
 use borderust_core::{
     VERSION, autostart,
-    config::{Config, Settings},
+    config::{Config, Feel, Settings},
     device::Step,
     engine::Place,
     identity::Fingerprint,
@@ -27,6 +27,7 @@ use iced::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    computer,
     desk::Desk,
     frame, settings,
     shell::State,
@@ -48,7 +49,9 @@ pub struct Window {
     /// The report about them is in the clipboard.
     copied: bool,
     /// Asks once more before it is removed.
-    removing: Option<Fingerprint>,
+    pub removing: Option<Fingerprint>,
+    /// The computer whose settings are shown.
+    pub open: Option<Fingerprint>,
     /// An address typed by hand, in case the search finds nothing.
     address: String,
     bad_address: bool,
@@ -85,6 +88,10 @@ pub enum Message {
     Draft(Settings),
     /// Keeps what is shown.
     Save,
+    /// The same for the mouse on one computer.
+    DraftFeel(Fingerprint, Feel),
+    SaveFeel(Fingerprint),
+    Open(Option<Fingerprint>),
     Autostart(bool),
     Removing(Option<Fingerprint>),
     CopyReport,
@@ -114,6 +121,7 @@ impl Window {
             checks: None,
             copied: false,
             removing: None,
+            open: None,
             address: String::new(),
             bad_address: false,
             commands,
@@ -155,6 +163,20 @@ impl Window {
             }
             Message::Draft(settings) => self.config.settings = settings,
             Message::Save => self.send(Command::Settings(self.config.settings.clone())),
+            Message::DraftFeel(who, feel) => {
+                if let Some(peer) = self.config.peer_mut(who) {
+                    peer.feel = feel;
+                }
+            }
+            Message::SaveFeel(who) => {
+                if let Some(peer) = self.config.peer(who) {
+                    self.send(Command::Feel(who, peer.feel));
+                }
+            }
+            Message::Open(who) => {
+                self.open = who;
+                self.removing = None;
+            }
             Message::Autostart(on) => {
                 if let Err(error) = autostart::set(on) {
                     journal::note(format!("{error:#}"));
@@ -230,6 +252,7 @@ impl Window {
     pub fn go_home(&mut self) {
         self.page = Page::Main;
         self.removing = None;
+        self.open = None;
     }
 
     /// Failures of a check nobody asked for are not worth a word.
@@ -399,8 +422,12 @@ impl Window {
         if let Updates::Found(update) = &self.updates {
             rows = rows.push(settings::offer(update));
         }
-        for computer in &overview.computers {
-            rows = rows.push(self.computer(computer));
+        // The open one gets the room of the others.
+        let open = |c: &&Computer| Some(c.fingerprint) == self.open;
+        let alone = overview.computers.iter().find(open);
+        let shown = alone.map_or(&overview.computers[..], std::slice::from_ref);
+        for computer in shown {
+            rows = rows.push(computer::view(self, computer));
         }
         column![
             page(title, hint, vec![]),
@@ -421,64 +448,6 @@ impl Window {
         ]
         .spacing(14)
         .into()
-    }
-
-    /// Its state and what can be done with it.
-    fn computer<'a>(&self, computer: &'a Computer) -> Element<'a, Message> {
-        let c = style::colors();
-        let who = computer.fingerprint;
-        let (color, state) = match (computer.state, computer.latency) {
-            (LinkState::Linked, Some(latency)) => {
-                let ms = latency.as_secs_f32() * 1000.0;
-                (
-                    c.signal,
-                    tr!("Verbunden, {ms:.1} ms", "Connected, {ms:.1} ms"),
-                )
-            }
-            (LinkState::Linked, None) => (c.signal, tr!("Verbunden", "Connected")),
-            (LinkState::Waiting, _) => (c.muted, tr!("Nicht verbunden", "Not connected")),
-            (LinkState::Outdated, _) => (c.danger, tr!("Andere Version", "Another version")),
-        };
-        let state = match &computer.version {
-            Some(version) if computer.state == LinkState::Linked => {
-                tr!("{state}, Version {version}", "{state}, version {version}")
-            }
-            Some(version) => tr!("Version {version}", "Version {version}"),
-            None => state,
-        };
-        let mut line = row![
-            text("●").size(12).color(color),
-            text(&computer.name).size(14).font(BOLD),
-            text(state).size(12).color(c.muted),
-            space::horizontal(),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if self.removing == Some(who) {
-            line = line
-                .push(small_button(
-                    tr!("Behalten", "Keep"),
-                    Message::Removing(None),
-                ))
-                .push(
-                    small_button(
-                        tr!("Wirklich entfernen", "Really remove"),
-                        Message::Send(Command::Remove(who)),
-                    )
-                    .style(style::danger),
-                );
-        } else {
-            if computer.can_wake && computer.state == LinkState::Waiting {
-                let command = Message::Send(Command::Wake(who));
-                line = line.push(small_button(tr!("Aufwecken", "Wake up"), command));
-            }
-            let remove = Message::Removing(Some(who));
-            line = line.push(small_button(tr!("Entfernen", "Remove"), remove));
-        }
-        container(line)
-            .padding([8, 12])
-            .style(style::framed(c.card, c.border))
-            .into()
     }
 
     fn check_page(&self) -> Element<'_, Message> {
@@ -937,6 +906,21 @@ mod tests {
         })
     }
 
+    /// The settings that belong to `computer`.
+    fn known(computer: &Computer) -> Status {
+        let peer = Peer {
+            name: computer.name.clone(),
+            fingerprint: computer.fingerprint,
+            edge: computer.edge,
+            address: "192.168.1.20:24850".parse().unwrap(),
+            mac: None,
+            feel: Feel::default(),
+        };
+        let peers = vec![peer];
+        let settings = Settings::default();
+        Status::Config(Config { settings, peers })
+    }
+
     fn away() -> Computer {
         Computer {
             state: LinkState::Waiting,
@@ -1044,7 +1028,9 @@ mod tests {
         let (mut window, mut commands) = window();
         let computer = computer(PEER, Edge::Left);
         let who = computer.fingerprint;
+        show(&mut window, known(&computer));
         show(&mut window, sharing(Place::Home, vec![computer]));
+        click(&mut window, "Anpassen");
         click(&mut window, "Entfernen");
         click(&mut window, "Behalten");
         click(&mut window, "Entfernen");
@@ -1054,20 +1040,27 @@ mod tests {
     }
 
     #[test]
+    fn every_computer_has_its_own_feel() {
+        let (mut window, mut commands) = window();
+        let computer = computer(PEER, Edge::Left);
+        let who = computer.fingerprint;
+        show(&mut window, known(&computer));
+        let feel = Feel {
+            speed: 2.0,
+            ..Feel::default()
+        };
+        let _ = window.update(Message::DraftFeel(who, feel));
+        assert!(commands.try_recv().is_err());
+        let _ = window.update(Message::SaveFeel(who));
+        assert_eq!(commands.try_recv(), Ok(Command::Feel(who, feel)));
+    }
+
+    #[test]
     fn a_started_pairing_can_be_cancelled() {
         let (mut window, mut commands) = window();
         show(&mut window, Status::Searching);
         assert!(simulator(window.view()).click("Abbrechen").is_err());
-        let peer = Peer {
-            name: PEER.into(),
-            fingerprint: fingerprint(),
-            edge: Edge::Left,
-            address: "192.168.1.20:24850".parse().unwrap(),
-            mac: None,
-        };
-        let peers = vec![peer];
-        let settings = Settings::default();
-        show(&mut window, Status::Config(Config { settings, peers }));
+        show(&mut window, known(&computer(PEER, Edge::Left)));
         click(&mut window, "Abbrechen");
         assert_eq!(commands.try_recv(), Ok(Command::Start));
     }
@@ -1198,6 +1191,7 @@ mod tests {
                 Page::Main,
                 sharing(Place::Home, vec![outdated]),
             ),
+            ("adjust", "", "", Page::Main, sharing(Place::Home, three())),
             ("settings", "", "", Page::Settings, Status::Paused),
             (
                 "settings-paper",
@@ -1227,6 +1221,14 @@ mod tests {
             show(&mut window, Status::Config(config));
             show(&mut window, status);
             window.page = page;
+            if name == "adjust" {
+                let Status::Sharing(overview) = &window.status else {
+                    unreachable!()
+                };
+                let first = overview.computers[0].clone();
+                show(&mut window, known(&first));
+                window.open = Some(first.fingerprint);
+            }
             let view = window.view();
             let mut ui = Simulator::with_size(iced::Settings::default(), crate::WINDOW_SIZE, view);
             let picture = ui.snapshot(&style::theme()).unwrap();

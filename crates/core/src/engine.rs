@@ -4,6 +4,7 @@
 //! Every peer is named by the side on which it stands.
 
 use crate::{
+    config::Feel,
     device::{CaptureEvent, DeviceCommand},
     protocol::{Button, Edge, Key, Message, Motion},
     screen::{MARGIN, Point, Screen},
@@ -56,9 +57,8 @@ pub struct Engine {
     linked: Vec<Edge>,
     last_turn: u32,
     state: State,
-    /// Applied to movements that go to a peer.
-    pub speed: f32,
-    pub invert_scroll: bool,
+    /// Of the own mouse on the peers. The usual one for those not listed.
+    pub feels: Vec<(Edge, Feel)>,
 }
 
 impl Engine {
@@ -68,8 +68,7 @@ impl Engine {
             linked: vec![],
             last_turn: 0,
             state: State::Local,
-            speed: 1.0,
-            invert_scroll: false,
+            feels: vec![],
         }
     }
 
@@ -125,14 +124,16 @@ impl Engine {
             // Leftovers from a visit that just ended.
             return vec![];
         };
+        let feel = self.feels.iter().find(|(at, _)| *at == edge);
+        let feel = feel.map(|(_, feel)| *feel).unwrap_or_default();
         let message = match event {
             CaptureEvent::Motion { dx, dy } => {
-                let (dx, dy) = (dx * self.speed, dy * self.speed);
+                let (dx, dy) = (dx * feel.speed, dy * feel.speed);
                 return vec![Output::SendMotion(edge, Motion { turn, dx, dy })];
             }
             CaptureEvent::Button { button, pressed } => Message::Button { button, pressed },
             CaptureEvent::Key { key, pressed } => Message::Key { key, pressed },
-            CaptureEvent::Scroll { x, y } if self.invert_scroll => Message::Scroll {
+            CaptureEvent::Scroll { x, y } if feel.invert_scroll => Message::Scroll {
                 x: x.saturating_neg(),
                 y: y.saturating_neg(),
             },
@@ -387,7 +388,12 @@ mod tests {
     #[test]
     fn speed_and_scroll_direction_apply_over_there() {
         let mut a = engine(&[Edge::Right]);
-        (a.speed, a.invert_scroll) = (2.0, true);
+        let (speed, invert_scroll) = (2.0, true);
+        let feel = Feel {
+            speed,
+            invert_scroll,
+        };
+        a.feels = vec![(Edge::Left, Feel::default()), (Edge::Right, feel)];
         a.handle(cross(Edge::Right));
         let moved = a.handle(Input::Capture(CaptureEvent::Motion { dx: 3.0, dy: -1.0 }));
         let expected = Motion {

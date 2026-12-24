@@ -23,8 +23,6 @@ const LONGEST_DELAY_MS: u16 = 1000;
 const DELAY_STEP_MS: u16 = 50;
 const LARGEST_CORNER: u16 = 200;
 const CORNER_STEP: u16 = 10;
-const SPEEDS: std::ops::RangeInclusive<f32> = 0.2..=3.0;
-const SPEED_STEP: f32 = 0.1;
 
 /// Something to choose from a list.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +45,6 @@ pub fn view(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
     let list = column![
         updates(window),
-        mouse(settings),
         switching(settings),
         sharing(settings),
         looks(settings),
@@ -72,7 +69,7 @@ fn draft(settings: &Settings, change: impl FnOnce(&mut Settings)) -> Message {
 }
 
 /// A switch with its explanation.
-fn switch<'a>(
+pub fn switch<'a>(
     label: String,
     hint: String,
     on: bool,
@@ -96,7 +93,7 @@ fn described<'a>(label: String, hint: String) -> Element<'a, Message> {
 }
 
 /// A value with a slider below.
-fn sliding<'a>(
+pub fn sliding<'a>(
     label: String,
     value: String,
     slider: impl Into<Element<'a, Message>>,
@@ -130,30 +127,6 @@ fn list<'a, T: Clone + PartialEq + 'a>(
     .spacing(12)
     .align_y(Alignment::Center)
     .into()
-}
-
-fn mouse(settings: &Settings) -> Element<'_, Message> {
-    let speed = settings.speed;
-    card(column![
-        section(tr!(
-            "MAUS AUF DEM ANDEREN RECHNER",
-            "MOUSE ON THE OTHER COMPUTER"
-        )),
-        sliding(
-            tr!("Geschwindigkeit", "Speed"),
-            format!("{:.0} %", speed * 100.0),
-            slider(SPEEDS, speed, |v| draft(settings, |s| s.speed = v))
-                .step(SPEED_STEP)
-                .on_release(Message::Save)
-                .style(style::slide),
-        ),
-        switch(
-            tr!("Scrollen umkehren", "Reverse scrolling"),
-            String::new(),
-            settings.invert_scroll,
-            |on| change(settings, |s| s.invert_scroll = on),
-        ),
-    ])
 }
 
 fn switching(settings: &Settings) -> Element<'_, Message> {

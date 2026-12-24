@@ -87,7 +87,7 @@ async fn settings_are_kept() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = start(dir.path(), free_port());
     let settings = Settings {
-        speed: 2.0,
+        corner: 20,
         ..Settings::default()
     };
     let change = Command::Settings(settings.clone());

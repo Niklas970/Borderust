@@ -11,7 +11,7 @@ use rustls::crypto::aws_lc_rs;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    config::Peer,
+    config::{Feel, Peer},
     identity::Fingerprint,
     link::Link,
     protocol::{Edge, Message},
@@ -127,6 +127,7 @@ pub async fn pair(
         edge,
         address: link.address,
         mac: None,
+        feel: Feel::default(),
     };
     // Closing right away could swallow our confirmation.
     link.sender.finish().await;

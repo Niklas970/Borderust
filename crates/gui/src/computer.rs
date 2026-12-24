@@ -1,0 +1,118 @@
+//! One paired computer in the window: its state and its own settings.
+
+use borderust_core::{
+    config::{Feel, Peer},
+    session::Command,
+    share::{Computer, LinkState},
+    tr,
+};
+use iced::{
+    Alignment, Element,
+    widget::{column, container, row, slider, space, text},
+};
+
+use crate::{
+    settings,
+    style::{self, BOLD},
+    window::{Message, Window, small_button},
+};
+
+const SPEEDS: std::ops::RangeInclusive<f32> = 0.2..=3.0;
+const SPEED_STEP: f32 = 0.1;
+
+/// Its state and what can be done with it.
+pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message> {
+    let c = style::colors();
+    let who = computer.fingerprint;
+    let (color, state) = match (computer.state, computer.latency) {
+        (LinkState::Linked, Some(latency)) => {
+            let ms = latency.as_secs_f32() * 1000.0;
+            (
+                c.signal,
+                tr!("Verbunden, {ms:.1} ms", "Connected, {ms:.1} ms"),
+            )
+        }
+        (LinkState::Linked, None) => (c.signal, tr!("Verbunden", "Connected")),
+        (LinkState::Waiting, _) => (c.muted, tr!("Nicht verbunden", "Not connected")),
+        (LinkState::Outdated, _) => (c.danger, tr!("Andere Version", "Another version")),
+    };
+    let state = match &computer.version {
+        Some(version) if computer.state == LinkState::Linked => {
+            tr!("{state}, Version {version}", "{state}, version {version}")
+        }
+        Some(version) => tr!("Version {version}", "Version {version}"),
+        None => state,
+    };
+    let mut line = row![
+        text("●").size(12).color(color),
+        text(&computer.name).size(14).font(BOLD),
+        text(state).size(12).color(c.muted),
+        space::horizontal(),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if computer.can_wake && computer.state == LinkState::Waiting {
+        let command = Message::Send(Command::Wake(who));
+        line = line.push(small_button(tr!("Aufwecken", "Wake up"), command));
+    }
+    let open = window.open == Some(who);
+    line = line.push(if open {
+        small_button(tr!("Schließen", "Close"), Message::Open(None))
+    } else {
+        small_button(tr!("Anpassen", "Adjust"), Message::Open(Some(who)))
+    });
+    let mut body = column![line].spacing(12);
+    if let (true, Some(peer)) = (open, window.config.peer(who)) {
+        body = body.push(options(peer, window.removing == Some(who)));
+    }
+    container(body)
+        .padding([8, 12])
+        .style(style::framed(c.card, c.border))
+        .into()
+}
+
+fn options<'a>(peer: &Peer, removing: bool) -> Element<'a, Message> {
+    let (who, feel) = (peer.fingerprint, peer.feel);
+    let speed = slider(SPEEDS, feel.speed, move |speed| {
+        Message::DraftFeel(who, Feel { speed, ..feel })
+    })
+    .step(SPEED_STEP)
+    .on_release(Message::SaveFeel(who))
+    .style(style::slide);
+    let scroll = settings::switch(
+        tr!("Scrollen umkehren", "Reverse scrolling"),
+        String::new(),
+        feel.invert_scroll,
+        move |invert_scroll| {
+            let feel = Feel {
+                invert_scroll,
+                ..feel
+            };
+            Message::Send(Command::Feel(who, feel))
+        },
+    );
+    let mut end = row![space::horizontal()].spacing(8);
+    end = if removing {
+        let really = tr!("Wirklich entfernen", "Really remove");
+        let remove = Message::Send(Command::Remove(who));
+        end.push(small_button(
+            tr!("Behalten", "Keep"),
+            Message::Removing(None),
+        ))
+        .push(small_button(really, remove).style(style::danger))
+    } else {
+        let remove = tr!("Entfernen", "Remove");
+        end.push(small_button(remove, Message::Removing(Some(who))))
+    };
+    column![
+        settings::sliding(
+            tr!("Tempo der Maus dort", "Speed of the mouse there"),
+            format!("{:.0} %", feel.speed * 100.0),
+            speed,
+        ),
+        scroll,
+        end,
+    ]
+    .spacing(12)
+    .into()
+}
