@@ -38,7 +38,7 @@
 - **Locks and wakes.** Lock all computers together, and wake a sleeping one over the network.
 - **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.
 - **Dragging stays safe.** The mouse does not switch while a button is held.
-- **Stays out of the way.** Lives in the tray, starts when you sign in if you like, and updates itself with one click.
+- **Stays out of the way.** Lives in the tray, shows its state and can be paused there, starts when you sign in if you like, and updates itself with one click.
 - **Looks like you want.** Nine looks, nine accent colours, German and English.
 
 ## Window

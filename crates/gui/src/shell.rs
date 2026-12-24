@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
+use borderust_core::tr;
 use tokio::sync::mpsc::UnboundedSender;
+
+use crate::ICON;
 
 pub use tray::Tray;
 
@@ -15,9 +18,45 @@ pub use tray::Tray;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wish {
     Show,
+    /// Stops sharing, or goes on with it.
+    Pause,
     Quit,
     /// Now and then it is time to look for updates.
     Update,
+}
+
+/// What the tray icon shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct State {
+    pub title: String,
+    /// The icon has colours only while a computer is connected.
+    pub connected: bool,
+    pub paused: bool,
+    /// There is something to pause or to go on with.
+    pub can_pause: bool,
+}
+
+impl State {
+    fn pause_label(&self) -> String {
+        if self.paused {
+            tr!("Fortsetzen", "Resume")
+        } else {
+            tr!("Pausieren", "Pause")
+        }
+    }
+
+    /// The pixels of the icon.
+    fn icon(&self) -> Vec<u8> {
+        let mut data = ICON.to_vec();
+        if !self.connected {
+            for [red, green, blue, _] in data.as_chunks_mut::<4>().0 {
+                let grey = (u16::from(*red) + u16::from(*green) + u16::from(*blue)) / 3;
+                let grey = u8::try_from(grey).unwrap_or(u8::MAX);
+                [*red, *green, *blue] = [grey; 3];
+            }
+        }
+        data
+    }
 }
 
 const SHOW: &[u8; 14] = b"borderust-show";
@@ -141,20 +180,23 @@ mod other_version {
 mod tray {
     use borderust_core::{desktop_entry, tr};
     use ksni::{
-        Icon, MenuItem,
+        Icon, MenuItem, ToolTip,
         blocking::{Handle, TrayMethods},
         menu::StandardItem,
     };
     use tokio::sync::mpsc::UnboundedSender;
 
-    use super::Wish;
-    use crate::{ICON, ICON_SIZE};
+    use super::{State, Wish};
+    use crate::ICON_SIZE;
 
-    struct Item(UnboundedSender<Wish>);
+    struct Item {
+        wishes: UnboundedSender<Wish>,
+        state: State,
+    }
 
     impl Item {
         fn wish(&self, wish: Wish) {
-            let _ = self.0.send(wish);
+            let _ = self.wishes.send(wish);
         }
 
         fn entry(label: String, wish: Wish) -> MenuItem<Self> {
@@ -178,7 +220,7 @@ mod tray {
 
         fn icon_pixmap(&self) -> Vec<Icon> {
             // It wants the opacity first.
-            let mut data = ICON.to_vec();
+            let mut data = self.state.icon();
             for pixel in data.as_chunks_mut::<4>().0 {
                 pixel.rotate_right(1);
             }
@@ -190,13 +232,35 @@ mod tray {
             }]
         }
 
+        fn tool_tip(&self) -> ToolTip {
+            ToolTip {
+                title: "Borderust".into(),
+                description: self.state.title.clone(),
+                ..ToolTip::default()
+            }
+        }
+
         fn activate(&mut self, _: i32, _: i32) {
             self.wish(Wish::Show);
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
+            let state = StandardItem {
+                label: self.state.title.clone(),
+                enabled: false,
+                ..StandardItem::default()
+            };
+            let pause = StandardItem {
+                label: self.state.pause_label(),
+                enabled: self.state.can_pause,
+                activate: Box::new(|item: &mut Self| item.wish(Wish::Pause)),
+                ..StandardItem::default()
+            };
             vec![
+                state.into(),
+                MenuItem::Separator,
                 Self::entry(tr!("Öffnen", "Open"), Wish::Show),
+                pause.into(),
                 Self::entry(tr!("Beenden", "Quit"), Wish::Quit),
             ]
         }
@@ -208,13 +272,14 @@ mod tray {
         /// Nothing on a desktop without a tray. Right after signing in, the
         /// desktop may still be busy starting it (`wait`).
         pub fn new(wishes: UnboundedSender<Wish>, wait: bool) -> Option<Self> {
-            let item = Item(wishes).assume_sni_available(wait);
+            let state = State::default();
+            let item = Item { wishes, state }.assume_sni_available(wait);
             item.spawn().ok().map(Self)
         }
 
-        /// After the language has changed.
-        pub fn refresh(&self) {
-            self.0.update(|_| ());
+        /// Also needed after the language has changed.
+        pub fn show(&self, state: State) {
+            self.0.update(|item| item.state = state);
         }
     }
 }
@@ -230,33 +295,41 @@ mod tray {
         menu::{Menu, MenuEvent, MenuItem},
     };
 
-    use super::Wish;
-    use crate::{ICON, ICON_SIZE};
+    use super::{State, Wish};
+    use crate::ICON_SIZE;
 
     pub struct Tray {
+        title: MenuItem,
         show: MenuItem,
+        pause: MenuItem,
         quit: MenuItem,
-        _icon: TrayIcon,
+        icon: TrayIcon,
     }
 
     impl Tray {
         pub fn new(wishes: UnboundedSender<Wish>, _wait: bool) -> Option<Self> {
+            let state = State::default();
+            let title = MenuItem::new("Borderust", false, None);
             let show = MenuItem::new(open_label(), true, None);
+            let pause = MenuItem::new(state.pause_label(), false, None);
             let quit = MenuItem::new(quit_label(), true, None);
-            let menu = Menu::with_items(&[&show, &quit]).ok()?;
-            let icon = TrayIconBuilder::new()
+            let menu = Menu::with_items(&[&title, &show, &pause, &quit]).ok()?;
+            let tray = TrayIconBuilder::new()
                 .with_tooltip("Borderust")
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
-                .with_icon(Icon::from_rgba(ICON.to_vec(), ICON_SIZE, ICON_SIZE).ok()?)
+                .with_icon(icon(&state)?)
                 .build()
                 .ok()?;
 
             let (show_id, quit_id) = (show.id().clone(), quit.id().clone());
+            let pause_id = pause.id().clone();
             let clicks = wishes.clone();
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
                 let wish = if event.id == show_id {
                     Wish::Show
+                } else if event.id == pause_id {
+                    Wish::Pause
                 } else if event.id == quit_id {
                     Wish::Quit
                 } else {
@@ -275,17 +348,31 @@ mod tray {
                 }
             }));
             Some(Self {
+                title,
                 show,
+                pause,
                 quit,
-                _icon: icon,
+                icon: tray,
             })
         }
 
-        /// After the language has changed.
-        pub fn refresh(&self) {
+        /// Also needed after the language has changed.
+        pub fn show(&self, state: State) {
+            self.title.set_text(&state.title);
+            self.pause.set_text(state.pause_label());
+            self.pause.set_enabled(state.can_pause);
+            // The old picture stays if this fails.
+            let _ = self.icon.set_icon(icon(&state));
+            let _ = self
+                .icon
+                .set_tooltip(Some(format!("Borderust: {}", state.title)));
             self.show.set_text(open_label());
             self.quit.set_text(quit_label());
         }
+    }
+
+    fn icon(state: &State) -> Option<Icon> {
+        Icon::from_rgba(state.icon(), ICON_SIZE, ICON_SIZE).ok()
     }
 
     fn open_label() -> String {
