@@ -95,7 +95,6 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 
 ## Grenzen
 
-- Unter Windows steht der eigene Mauszeiger währenddessen sichtbar in der Bildschirmmitte.
 - Fenster mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
 - Andere Linux-Desktops als KDE sind nicht getestet.

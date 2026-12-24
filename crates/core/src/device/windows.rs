@@ -2,11 +2,12 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ffi::c_void,
     mem::size_of,
     ptr::{null, null_mut},
     sync::{
         Arc, Mutex, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicPtr, Ordering},
         mpsc,
     },
     thread,
@@ -18,19 +19,22 @@ use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     time::{Instant, sleep_until},
 };
-use windows_sys::Win32::{
-    Foundation::{LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
-    Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
-    UI::{
-        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
-        Input::KeyboardAndMouse::*,
-        Shell::{
-            QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-            SHQueryUserNotificationState,
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
+        Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::KeyboardAndMouse::*,
+            Shell::{
+                QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+                SHQueryUserNotificationState,
+            },
+            WindowsAndMessaging::*,
         },
-        WindowsAndMessaging::*,
     },
+    w,
 };
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
@@ -42,6 +46,10 @@ use crate::{
     tr,
 };
 
+/// Large enough for the pointer to stay on it.
+const COVER_SIZE: i32 = 16;
+/// Tells the cover that the mouse may be back.
+const UNCOVER: u32 = WM_APP;
 const SCREEN_CHECK_MS: u32 = 2000;
 /// A pause longer than this means the mouse no longer pushes against the edge.
 const PUSH_PAUSE: Duration = Duration::from_millis(150);
@@ -54,6 +62,8 @@ struct Shared {
     /// While set, the hooks hide every event from Windows.
     captured: AtomicBool,
     left_at: Mutex<POINT>,
+    /// See [`open_cover`].
+    cover: AtomicPtr<c_void>,
 }
 
 impl Shared {
@@ -67,6 +77,7 @@ impl Shared {
         if !self.captured.swap(false, Ordering::SeqCst) {
             return false;
         }
+        uncover(self.cover.load(Ordering::SeqCst));
         let point = match at {
             Some(point) => pixel(point),
             None => *self.left_at.lock().unwrap_or_else(PoisonError::into_inner),
@@ -112,6 +123,7 @@ pub fn open(watch: Watch) -> Result<Mouse> {
         watch: RwLock::new(watch),
         captured: AtomicBool::new(false),
         left_at: Mutex::default(),
+        cover: AtomicPtr::default(),
     });
     let (events_in, events) = unbounded_channel();
     let (commands, commands_out) = unbounded_channel();
@@ -147,6 +159,8 @@ pub fn open(watch: Watch) -> Result<Mouse> {
 }
 
 fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<u32>>) {
+    let cover = open_cover();
+    hook.shared.cover.store(cover, Ordering::SeqCst);
     // A few bytes for each time sharing starts, in return for simple callbacks.
     HOOK.with(|slot| *slot.borrow_mut() = Some(Box::leak(Box::new(hook))));
     // SAFETY: both callbacks have the signature Windows expects and live in
@@ -182,15 +196,105 @@ fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<u32>>) {
         if message.message == WM_TIMER {
             check_screen();
             forget_lost_keys();
+        } else {
+            // SAFETY: a message from Windows, unchanged.
+            unsafe { DispatchMessageW(&message) };
         }
     }
     remove(hooks);
+    // Otherwise it stays until the program ends.
+    // SAFETY: created by this thread and destroyed once.
+    unsafe { DestroyWindow(cover) };
 }
 
 fn remove(hooks: [HHOOK; 2]) {
     for hook in hooks.into_iter().filter(|hook| !hook.is_null()) {
         // SAFETY: the hook was installed by this thread and is removed once.
         unsafe { UnhookWindowsHookEx(hook) };
+    }
+}
+
+/// An invisible window that hides the pointer above it. If the program
+/// crashes, the window disappears and the pointer is back.
+fn open_cover() -> HWND {
+    let class = w!("BorderustCover");
+    // SAFETY: a window of this thread, which also handles its messages. The
+    // class and its name live as long as the program.
+    unsafe {
+        let program = GetModuleHandleW(null());
+        let looks = WNDCLASSW {
+            lpfnWndProc: Some(on_cover),
+            hInstance: program,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        // Fails from the second time on, because it is there already.
+        RegisterClassW(&looks);
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            class,
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            COVER_SIZE,
+            COVER_SIZE,
+            null_mut(),
+            null_mut(),
+            program,
+            null(),
+        );
+        // Windows ignores windows that cannot be seen at all.
+        SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
+        window
+    }
+}
+
+/// Only for the thread of the window.
+fn cover(window: HWND, at: POINT) {
+    // SAFETY: plain function call. Without a window, it does nothing.
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            at.x - COVER_SIZE / 2,
+            at.y - COVER_SIZE / 2,
+            COVER_SIZE,
+            COVER_SIZE,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+fn uncover(window: HWND) {
+    if !window.is_null() {
+        // SAFETY: plain function call. Fails harmlessly without the window.
+        unsafe { PostMessageW(window, UNCOVER, 0, 0) };
+    }
+}
+
+unsafe extern "system" fn on_cover(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: called by Windows with a window of this thread.
+    unsafe {
+        match message {
+            WM_SETCURSOR => {
+                SetCursor(null_mut());
+                1
+            }
+            // The mouse may have left again in the meantime.
+            UNCOVER => {
+                if !hook().is_some_and(|hook| hook.shared.captured.load(Ordering::SeqCst)) {
+                    ShowWindow(window, SW_HIDE);
+                }
+                0
+            }
+            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
     }
 }
 
@@ -425,6 +529,7 @@ impl Hook {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = from;
         self.shared.captured.store(true, Ordering::SeqCst);
+        cover(self.shared.cover.load(Ordering::SeqCst), center);
         // At the edge, Windows could cut off movements towards the outside.
         // SAFETY: plain function call without pointers.
         unsafe { SetCursorPos(center.x, center.y) };
@@ -691,7 +796,7 @@ mod tests {
     /// Moves the real pointer, so it only runs on request.
     #[tokio::test]
     #[ignore = "moves the real mouse"]
-    async fn the_real_pointer_follows() {
+    async fn the_real_pointer_follows_and_hides() {
         let mouse = open(Watch::new(&Config::default())).unwrap();
         for position in [0.2, 0.8] {
             let target = mouse.screen.entry(Edge::Right, position);
@@ -700,5 +805,32 @@ mod tests {
             let (seen, wanted) = (cursor().unwrap(), pixel(target));
             assert_eq!((seen.x, seen.y), (wanted.x, wanted.y));
         }
+
+        let is_visible = || {
+            let mut message = MSG::default();
+            for _ in 0..20 {
+                // SAFETY: both structures are valid for writing.
+                unsafe {
+                    while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&message);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let mut info = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: `info` is valid and knows its size.
+            assert!(unsafe { GetCursorInfo(&mut info) } != 0);
+            !info.hCursor.is_null()
+        };
+        let window = open_cover();
+        assert!(!window.is_null());
+        assert!(is_visible());
+        cover(window, cursor().unwrap());
+        assert!(!is_visible(), "the pointer is still there");
+        uncover(window);
+        assert!(is_visible(), "the pointer stays hidden");
     }
 }

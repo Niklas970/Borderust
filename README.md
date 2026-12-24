@@ -95,7 +95,6 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 
 ## Limits
 
-- On Windows the own pointer stays visible in the middle of the screen meanwhile.
 - Windows running as administrator and the Windows sign-in screen cannot be controlled.
 - Without a mouse attached, the pointer may be invisible on Windows.
 - Linux desktops other than KDE are untested.
