@@ -213,7 +213,13 @@ async fn desktop() -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Peer, engine::Place, identity::Identity, protocol::Edge, share::Computer};
+    use crate::{
+        config::{Feel, Peer},
+        engine::Place,
+        identity::Identity,
+        protocol::Edge,
+        share::Computer,
+    };
 
     #[test]
     fn a_blocked_port_is_recognized() {
@@ -223,6 +229,7 @@ mod tests {
             edge: Edge::Left,
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
+            feel: Feel::default(),
         };
         let computer = |state| Computer {
             fingerprint: peer.fingerprint,

@@ -35,6 +35,7 @@
 - **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis.
 - **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
 - **Tastenkürzel.** Wechselt ohne den Rand hin und zurück.
+- **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein.
 - **Sperrt, weckt und hält wach.** Alle Rechner zusammen sperren, die anderen wach halten, solange du an einem arbeitest, und einen schlafenden über das Netzwerk aufwecken.
 - **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort.
 - **Ziehen bleibt sicher.** Mit gedrückter Maustaste wechselt die Maus nicht.
@@ -50,7 +51,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top"><img src="assets/away.png" alt="Mehrere Rechner"><br><b>Mehrere Rechner</b><br>Einer an jeder Seite, hier im hellen Design.</td>
-    <td width="50%" valign="top"><img src="assets/settings.png" alt="Einstellungen"><br><b>Einstellungen</b><br>Tempo, Rand, Tastenkürzel, Zwischenablage, Design und mehr.</td>
+    <td width="50%" valign="top"><img src="assets/settings.png" alt="Einstellungen"><br><b>Einstellungen</b><br>Rand, Tastenkürzel, Zwischenablage, Design und mehr.</td>
   </tr>
 </table>
 

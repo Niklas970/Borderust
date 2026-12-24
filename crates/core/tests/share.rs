@@ -9,7 +9,7 @@ use std::{
 
 use borderust_core::{
     clipboard::{Clipboard, Content, Request},
-    config::{Config, Peer},
+    config::{Config, Feel, Peer},
     device::{CaptureEvent, DeviceCommand, Mouse},
     engine::Place,
     identity::Identity,
@@ -94,6 +94,7 @@ impl Computer {
                 edge: *edge,
                 address: "127.0.0.1:1".parse().unwrap(),
                 mac: None,
+                feel: Feel::default(),
             });
         }
         let trusted = peers.iter().map(|(peer, _)| peer.fingerprint()).collect();
@@ -257,9 +258,9 @@ async fn the_clipboard_can_stay_at_home() {
     let (mut a, mut b) = pair().await;
     let mut config = a.config.clone();
     config.settings.clipboard = false;
-    config.settings.speed = 3.0;
+    config.settings.edge_delay_ms = 50;
     a.orders.send(Order::Configure(config)).unwrap();
-    // The change of speed shows that the settings have arrived.
+    // The change of the edge shows that the settings have arrived.
     a.commands.recv().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     a.copy("geheim");

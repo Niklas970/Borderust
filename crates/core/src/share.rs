@@ -474,8 +474,7 @@ impl<W: FnMut(Event)> Share<W> {
     }
 
     async fn configure(&mut self, config: Config) {
-        self.engine.speed = config.settings.speed;
-        self.engine.invert_scroll = config.settings.invert_scroll;
+        self.engine.feels = config.peers.iter().map(|p| (p.edge, p.feel)).collect();
         // Everyone leaves the old place before anyone takes a new one.
         let mut moved = vec![];
         for link in &mut self.links {

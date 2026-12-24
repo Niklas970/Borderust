@@ -24,7 +24,7 @@ use tokio::{
 use crate::{
     awake,
     clipboard::Clipboard,
-    config::{Config, Peer, Settings},
+    config::{Config, Feel, Peer, Settings},
     device::{self, Mouse, Step, Watch},
     discovery::Discovery,
     identity::{Fingerprint, Identity},
@@ -97,6 +97,8 @@ pub enum Command {
     Settings(Settings),
     /// Moves a peer to another side.
     Arrange(Fingerprint, Edge),
+    /// How the own mouse behaves on a peer.
+    Feel(Fingerprint, Feel),
     Remove(Fingerprint),
     Wake(Fingerprint),
     /// This computer is updating, the others should follow.
@@ -192,6 +194,11 @@ async fn run(
                     Some(Command::Arrange(who, edge)) => {
                         store.change(|config| config.arrange(who, edge));
                     }
+                    Some(Command::Feel(who, feel)) => store.change(|config| {
+                        if let Some(peer) = config.peer_mut(who) {
+                            peer.feel = feel;
+                        }
+                    }),
                     Some(Command::Wake(who)) => store.wake(who),
                     Some(Command::UpdateOthers) => store.order(Order::UpdateOthers),
                     Some(Command::Check) => store.check(port),

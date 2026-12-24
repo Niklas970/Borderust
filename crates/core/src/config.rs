@@ -23,6 +23,26 @@ pub struct Peer {
     /// Hardware address of its network card, to wake it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<[u8; 6]>,
+    #[serde(default)]
+    pub feel: Feel,
+}
+
+/// How the mouse of this computer behaves on a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Feel {
+    /// Factor for its movements.
+    pub speed: f32,
+    pub invert_scroll: bool,
+}
+
+impl Default for Feel {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            invert_scroll: false,
+        }
+    }
 }
 
 /// Brings the mouse over without the edge, and back again.
@@ -60,9 +80,6 @@ pub struct Settings {
     pub corner: u16,
     /// No handover while a game or a film fills the screen. Windows only.
     pub fullscreen_lock: bool,
-    /// Factor for the mouse on the other computer.
-    pub speed: f32,
-    pub invert_scroll: bool,
     pub switch_key: SwitchKey,
     pub lock_together: bool,
     /// Working on one computer keeps the others awake.
@@ -86,8 +103,6 @@ impl Default for Settings {
             edge_delay_ms: 0,
             corner: 0,
             fullscreen_lock: true,
-            speed: 1.0,
-            invert_scroll: false,
             switch_key: SwitchKey::Off,
             lock_together: false,
             keep_awake: true,
@@ -118,10 +133,30 @@ impl Config {
             let path = path.display();
             tr!("{path} nicht lesbar", "Cannot read {path}")
         })?;
-        toml::from_str(&text).with_context(|| {
+        Self::read(&text).with_context(|| {
             let path = path.display();
             tr!("Fehler in {path}", "Error in {path}")
         })
+    }
+
+    fn read(text: &str) -> Result<Self> {
+        /// Up to 0.1.3 one feel was meant for all peers.
+        #[derive(Deserialize)]
+        struct Old {
+            #[serde(default)]
+            settings: Feel,
+        }
+
+        let mut config: Self = toml::from_str(text)?;
+        let old = toml::from_str::<Old>(text)?.settings;
+        // The new places are only filled by newer versions, which leave the
+        // old one empty.
+        if old != Feel::default() {
+            for peer in &mut config.peers {
+                peer.feel = old;
+            }
+        }
+        Ok(config)
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -140,6 +175,9 @@ impl Config {
     /// Adds a freshly paired computer. If its side is taken, it moves to a free
     /// one. Only with all four taken it replaces the one that was there.
     pub fn add(&mut self, mut peer: Peer) {
+        if let Some(known) = self.peer(peer.fingerprint) {
+            peer.feel = known.feel;
+        }
         self.peers.retain(|p| p.fingerprint != peer.fingerprint);
         if let Some(free) = self.free_edge(peer.edge) {
             peer.edge = free;
@@ -202,6 +240,7 @@ mod tests {
             edge,
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: Some([1, 2, 3, 4, 5, 6]),
+            feel: Feel::default(),
         }
     }
 
@@ -215,12 +254,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), Config::default());
         let mut config = Config::default();
-        config.settings.speed = 1.5;
         config.settings.switch_key = SwitchKey::CtrlAltSpace;
         config.add(peer("Büro \"PC\"", Edge::Left));
         config.add(peer("laptop", Edge::Top));
+        config.peers[1].feel.speed = 1.5;
         config.save(dir.path()).unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), config);
+    }
+
+    #[test]
+    fn the_old_feel_reaches_every_peer() {
+        let mut config = Config::default();
+        config.add(peer("a", Edge::Left));
+        config.add(peer("b", Edge::Top));
+        let text = toml::to_string(&config).unwrap();
+        let old = text.replace(
+            "[settings]",
+            "[settings]\nspeed = 2.0\ninvert_scroll = true",
+        );
+        let config = Config::read(&old).unwrap();
+        let (speed, invert_scroll) = (2.0, true);
+        let expected = Feel {
+            speed,
+            invert_scroll,
+        };
+        assert!(config.peers.iter().all(|p| p.feel == expected));
     }
 
     #[test]
