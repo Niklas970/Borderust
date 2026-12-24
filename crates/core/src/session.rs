@@ -35,7 +35,7 @@ use crate::{
     pairing::{self, Ask},
     protocol::Edge,
     selftest::{self, Check, Facts},
-    share::{self, Event, Overview, Tools},
+    share::{self, Event, Order, Overview, Tools},
     tls::Trust,
     tr, wake,
 };
@@ -76,6 +76,8 @@ pub enum Status {
     Sharing(Overview),
     Paused,
     Failed(String),
+    /// Another computer asks this one to update.
+    UpdateWanted,
     /// The answer to [`Command::Check`].
     Checked(Vec<Check>),
 }
@@ -96,6 +98,8 @@ pub enum Command {
     Arrange(Fingerprint, Edge),
     Remove(Fingerprint),
     Wake(Fingerprint),
+    /// This computer is updating, the others should follow.
+    UpdateOthers,
     /// Looks for problems.
     Check,
     Quit,
@@ -188,6 +192,7 @@ async fn run(
                         store.change(|config| config.arrange(who, edge));
                     }
                     Some(Command::Wake(who)) => store.wake(who),
+                    Some(Command::UpdateOthers) => store.order(Order::UpdateOthers),
                     Some(Command::Check) => store.check(port),
                     Some(Command::Remove(who)) => {
                         store.change(|config| config.peers.retain(|p| p.fingerprint != who));
@@ -216,7 +221,7 @@ struct Store<'a> {
 
 /// The running job, as far as others need it.
 struct Running {
-    configs: UnboundedSender<Config>,
+    orders: UnboundedSender<Order>,
     everyone: Everyone,
     clipboard: bool,
 }
@@ -242,8 +247,13 @@ impl Store<'_> {
             journal::note(format!("{error:#}"));
         }
         self.report(Status::Config(config.clone()));
+        self.order(Order::Configure(config));
+    }
+
+    /// Nobody hears it while nothing is shared.
+    fn order(&self, order: Order) {
         if let Some(sharing) = &*self.sharing.borrow() {
-            let _ = sharing.configs.send(config);
+            let _ = sharing.orders.send(order);
         }
     }
 
@@ -288,6 +298,7 @@ impl Store<'_> {
                 }
                 self.report(Status::Sharing(overview));
             }
+            Event::Update => self.report(Status::UpdateWanted),
             Event::Arrange(who, edge) => self.change(|config| config.arrange(who, edge)),
             Event::Seen(who, address) => self.change(|config| {
                 if let Some(peer) = config.peer_mut(who) {
@@ -413,20 +424,20 @@ impl Job<'_> {
             locked: lock::watch(),
             folder: self.folders.received.clone(),
         };
-        let (configs_in, configs) = unbounded_channel();
+        let (orders_in, orders) = unbounded_channel();
         // The settings may have changed while the desktop was asking.
         let config = self.store.config();
 
         let (_discovery, everyone) = discover(identity, port, false);
         self.store.sharing.replace(Some(Running {
-            configs: configs_in,
+            orders: orders_in,
             everyone: everyone.clone(),
             clipboard: tools.clipboard.is_some(),
         }));
         let (links_in, links) = mpsc::channel(4);
         let own = identity.fingerprint();
         let watcher = |event| self.store.heard(event);
-        let mut sharing = Box::pin(share::run(mouse, tools, config, links, configs, watcher));
+        let mut sharing = Box::pin(share::run(mouse, tools, config, links, orders, watcher));
         // Ends the links with it, so sharing can put everything back in place.
         let connecting = async {
             tokio::select! {

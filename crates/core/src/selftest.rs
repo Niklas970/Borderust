@@ -232,6 +232,7 @@ mod tests {
             monitors: vec![],
             latency: None,
             can_wake: false,
+            version: None,
         };
         let facts = |state, found| Facts {
             config: Config {
@@ -249,6 +250,7 @@ mod tests {
                     fingerprint: peer.fingerprint,
                     pairing: false,
                     addresses: vec![],
+                    version: None,
                 }]
             } else {
                 vec![]

@@ -38,7 +38,7 @@
 - **Sperrt und weckt.** Alle Rechner zusammen sperren und einen schlafenden über das Netzwerk aufwecken.
 - **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort.
 - **Ziehen bleibt sicher.** Mit gedrückter Maustaste wechselt die Maus nicht.
-- **Hält sich im Hintergrund.** Läuft im Tray, zeigt dort den Zustand und lässt sich dort pausieren, startet auf Wunsch beim Anmelden und aktualisiert sich mit einem Klick.
+- **Hält sich im Hintergrund.** Läuft im Tray, zeigt dort den Zustand und lässt sich dort pausieren, startet auf Wunsch beim Anmelden und aktualisiert sich und die anderen Rechner mit einem Klick.
 - **Sieht aus, wie du willst.** Neun Designs, neun Akzentfarben, Deutsch und Englisch.
 
 ## Fenster
