@@ -10,19 +10,31 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Niklas970/Borderust" alt="Lizenz MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE)-0078d4" alt="Windows 10 | 11 | Linux (KDE)">
   <img src="https://img.shields.io/badge/status-alpha-e2793f" alt="Alpha">
+  <a href="https://github.com/Niklas970/Borderust/stargazers"><img src="https://img.shields.io/github/stars/Niklas970/Borderust?style=flat" alt="Sterne"></a>
   <img src="https://img.shields.io/badge/Rust-stable-dea584?logo=rust&logoColor=white" alt="Rust">
 </p>
 
 <p align="center">
-  Eine Maus und eine Tastatur für Windows und Linux.<br>
+  Eine Maus und eine Tastatur für Windows und Linux: ein offener Software-KVM, wie Mouse without Borders mit Linux.<br>
   Schieb die Maus über den Bildschirmrand, und sie steuert den anderen Rechner.
 </p>
 
-<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="#installation">Installation</a> · <a href="#erste-schritte">Erste Schritte</a></p>
+<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="https://niklas970.github.io/Borderust/">Webseite</a> · <a href="#installation">Installation</a> · <a href="#erste-schritte">Erste Schritte</a></p>
 
 <p align="center"><img src="assets/home.png" width="440" alt="Borderust ist verbunden und zeigt beide Bildschirme nebeneinander"></p>
 
 > **Alpha.** Auf echter Hardware ist Borderust noch kaum erprobt. Fehler bitte als [Issue](https://github.com/Niklas970/Borderust/issues) melden.
+
+## Warum Borderust
+
+| | Borderust | [Mouse without Borders](https://learn.microsoft.com/windows/powertoys/mouse-without-borders) | [Deskflow](https://github.com/deskflow/deskflow) | [Lan Mouse](https://github.com/feschber/lan-mouse) |
+|---|---|---|---|---|
+| Lizenz | MIT | MIT | GPL-2.0 | GPL-3.0 |
+| Windows und Linux zusammen | ja | nein (nur Windows) | ja | ja |
+| Gemeinsame Zwischenablage | ja | ja | ja | noch nicht |
+| macOS | nein | nein | ja | ja |
+
+Stand Dezember 2026.
 
 ## Was Borderust kann
 
@@ -123,6 +135,8 @@ Die Bilder in `assets` erzeugt der Test `pictures`:
 ```sh
 BORDERUST_PICTURES=/tmp/bilder cargo test -p borderust pictures -- --ignored
 ```
+
+Die Webseite liegt in `site`. Der Workflow „Pages“ veröffentlicht sie, wenn sich `site` oder `assets` auf `main` ändern.
 
 ### Versionen
 

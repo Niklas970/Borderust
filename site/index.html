@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Borderust – share one mouse and keyboard between Windows and Linux</title>
+<meta name="description" content="Borderust is a free, open-source software KVM for Windows and Linux (KDE Plasma, Wayland): one mouse, one keyboard and a shared clipboard for up to five computers. Like Mouse without Borders, but with Linux.">
+<!-- The Pages workflow puts in the address under which the page is served. -->
+<link rel="canonical" href="__URL__/">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<meta name="theme-color" content="#000000">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Borderust">
+<meta property="og:url" content="__URL__/">
+<meta property="og:title" content="Borderust – one mouse for Windows and Linux">
+<meta property="og:description" content="Push the mouse over the edge of the screen and it controls the other computer. Keyboard and clipboard follow. Free and open source.">
+<meta property="og:image" content="__URL__/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="__URL__/assets/social-preview.png">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Borderust","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10, Windows 11, Linux (KDE Plasma)","description":"Open-source software KVM that shares one mouse, keyboard and clipboard between Windows and Linux computers.","url":"__URL__/","image":"__URL__/assets/social-preview.png","downloadUrl":"https://github.com/Niklas970/Borderust/releases/latest","license":"https://opensource.org/licenses/MIT","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"sameAs":"https://github.com/Niklas970/Borderust"}</script>
+<style>
+:root{--bg:#000;--panel:#0d1013;--line:#1e242a;--text:#e8ecef;--muted:#949fa8;--sig:#2fd45e;--cu:#ff8a1f}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:var(--sig)}
+a:focus-visible,select:focus-visible{outline:2px solid var(--cu);outline-offset:3px;border-radius:6px}
+code{font-size:.9em;overflow-wrap:anywhere}
+.wrap{max-width:1040px;margin:0 auto;padding:0 16px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:20px 0}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px;color:var(--text);text-decoration:none}
+.brand img{width:34px;height:34px}
+nav{display:flex;gap:18px;align-items:center;font-size:15px}
+nav a{color:var(--muted);text-decoration:none}
+nav a:hover{color:var(--text)}
+#lang{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:6px;padding:5px 6px;cursor:pointer;font:inherit;font-size:13px}
+.alpha{display:inline-block;color:var(--cu);border:1px solid var(--cu);border-radius:99px;padding:2px 12px;font-size:13px}
+.hero{text-align:center;padding:40px 0 24px}
+h1{font-size:clamp(34px,6vw,56px);line-height:1.1;margin:14px 0;text-wrap:balance}
+.lead{max-width:640px;margin:0 auto 28px;color:var(--muted);font-size:19px}
+.buttons{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.btn{display:inline-block;color:var(--text);border:1px solid var(--line);font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px}
+.btn:hover{border-color:var(--muted)}
+.btn.main{background:var(--sig);border-color:var(--sig);color:#021210}
+.btn.main:hover{filter:brightness(1.1)}
+.small{color:var(--muted);font-size:14px;margin-top:12px}
+/* Two screens, one pointer: what the program does. */
+.desk{display:block;width:100%;max-width:820px;height:auto;margin:36px auto 0}
+.desk text{font:600 19px system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--muted);text-anchor:middle}
+.screen{fill:var(--panel);stroke:#3a434c;stroke-width:3;animation:lit 8s infinite}
+.screen.right{animation-delay:-4s}
+.stand{stroke:#3a434c;stroke-width:3;stroke-linecap:round}
+.pointer{animation:cross 8s cubic-bezier(.5,0,.4,1) infinite}
+@keyframes cross{0%,8%{transform:translate(190px,190px)}42%,58%{transform:translate(610px,130px)}92%,100%{transform:translate(190px,190px)}}
+@keyframes lit{0%,24%{stroke:var(--sig)}26%,74%{stroke:#3a434c}76%,100%{stroke:var(--sig)}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.pointer,.screen{animation:none}.pointer{transform:translate(610px,130px)}.screen.right{stroke:var(--sig)}}
+section{padding:52px 0}
+h2{font-size:28px;line-height:1.25;margin:0 0 24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px}
+.card h3{margin:0 0 6px;font-size:18px}
+.card p{margin:0;color:var(--muted);font-size:15.5px}
+.card p+p{margin-top:10px}
+.card pre{margin:12px 0;padding:10px 12px;background:#000;border:1px solid var(--line);border-radius:8px;white-space:pre-wrap}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+figure{margin:0}
+figure img{width:100%;height:auto;border:1px solid var(--line);border-radius:10px;display:block}
+figcaption{color:var(--muted);font-size:15px;margin-top:10px}
+figcaption b{color:var(--text)}
+details{border-top:1px solid var(--line);padding:14px 0}
+details:last-child{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600}
+details p{margin:8px 0 0;color:var(--muted)}
+.note{border-left:3px solid var(--cu);background:var(--panel);padding:14px 18px;border-radius:0 10px 10px 0}
+footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--muted);font-size:14px;display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between}
+@media(max-width:700px){nav .hide{display:none}section{padding:36px 0}.desk text{font-size:26px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <a class="brand" href="#"><img src="assets/logo.svg" alt="">Borderust</a>
+  <nav>
+    <a class="hide" href="#features" data-i18n="nav_features">Features</a>
+    <a class="hide" href="#install" data-i18n="nav_install">Install</a>
+    <a href="https://github.com/Niklas970/Borderust">GitHub</a>
+    <select id="lang" aria-label="Language"></select>
+  </nav>
+</header>
+
+<main>
+<div class="hero">
+  <span class="alpha" id="alpha">Alpha</span>
+  <h1 data-i18n="h1">One mouse for Windows and Linux.</h1>
+  <p class="lead" data-i18n="lead">Push the mouse over the edge of the screen and it controls the other computer. Keyboard and clipboard follow. No extra hardware, no account.</p>
+  <div class="buttons">
+    <a class="btn main" id="win" href="https://github.com/Niklas970/Borderust/releases/latest" data-i18n="dl_win">Download for Windows</a>
+    <a class="btn" id="linux" href="https://github.com/Niklas970/Borderust/releases/latest" data-i18n="dl_linux">Download for Linux</a>
+  </div>
+  <div class="small"><span data-i18n="dlinfo">Windows 10/11 · Linux with KDE Plasma · free · MIT license</span></div>
+  <svg class="desk" viewBox="0 0 820 340" aria-hidden="true">
+    <path class="stand" d="M210 270v36M160 308h100M610 270v36M560 308h100"/>
+    <rect class="screen" x="20" y="30" width="380" height="240" rx="14"/>
+    <rect class="screen right" x="420" y="30" width="380" height="240" rx="14"/>
+    <text x="210" y="82">Windows</text><text x="610" y="82">Linux</text>
+    <path class="pointer" d="M0 0v54l12.600-11.800 8.600 19.800 9.800-4.200-8.600-19.400 17.600-.4z" fill="#ff8a1f" stroke="#000" stroke-width="2.500" stroke-linejoin="round"/>
+  </svg>
+</div>
+
+<section id="features">
+  <h2 data-i18n="feat_h">What Borderust does</h2>
+  <div class="grid">
+    <div class="card"><h3 data-i18n="f1h">Over the edge and back</h3><p data-i18n="f1p">The mouse switches on the side where the other screen stands: left, right, top or bottom.</p></div>
+    <div class="card"><h3 data-i18n="f2h">The keyboard follows</h3><p data-i18n="f2p">It types where the mouse is.</p></div>
+    <div class="card"><h3 data-i18n="f3h">Shared clipboard</h3><p data-i18n="f3p">Copy here, paste there. Works with text, pictures and files.</p></div>
+    <div class="card"><h3 data-i18n="f4h">Pairing by code</h3><p data-i18n="f4p">The computers find each other and show the same six digits. There are no addresses or keys to type.</p></div>
+    <div class="card"><h3 data-i18n="f5h">Up to four neighbours</h3><p data-i18n="f5p">One on each side. Drag them in the window to where they stand.</p></div>
+    <div class="card"><h3 data-i18n="f6h">Stays in your network</h3><p data-i18n="f6p">The connection is encrypted and only paired computers get in. No account, no telemetry.</p></div>
+    <div class="card"><h3 data-i18n="f7h">Always comes back</h3><p data-i18n="f7p">If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.</p></div>
+    <div class="card"><h3 data-i18n="f8h">No switching by accident</h3><p data-i18n="f8p">Set a delay at the edge or lock the corners. On Windows, fullscreen games can keep the mouse.</p></div>
+    <div class="card"><h3 data-i18n="f9h">Looks like you want</h3><p data-i18n="f9p">Nine looks and nine accent colours. Lives in the tray and updates itself with one click.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2 data-i18n="setup_h">Set up in three steps</h2>
+  <div class="shots">
+    <figure><img src="assets/code.png" width="1080" height="1320" alt="Borderust shows a six-digit code" loading="lazy"><figcaption data-i18n="s1"><b>Compare the code.</b> Start Borderust on both computers. Both show the same digits.</figcaption></figure>
+    <figure><img src="assets/side.png" width="1080" height="1320" alt="Borderust asks on which side the other screen stands" loading="lazy"><figcaption data-i18n="s2"><b>Choose the side.</b> One click says where the other screen stands.</figcaption></figure>
+    <figure><img src="assets/home.png" width="1080" height="1320" alt="Borderust is connected and shows both screens" loading="lazy"><figcaption data-i18n="s3"><b>Done.</b> Next time, both connect by themselves.</figcaption></figure>
+  </div>
+</section>
+
+<section id="install">
+  <h2 data-i18n="inst_h">Installation</h2>
+  <div class="grid">
+    <div class="card"><h3>Windows 10/11</h3>
+      <p data-i18n="iw1">Download and run <code>Borderust_*_x64-setup.exe</code>. It needs no admin rights.</p>
+      <p data-i18n="iw2">The setup is not signed, so SmartScreen warns: “More info” → “Run anyway”. If Windows asks about the firewall, allow the access.</p></div>
+    <div class="card"><h3>Linux</h3>
+      <p data-i18n="il1">For KDE Plasma 6.1 or later on Wayland. Download the setup and run it, without root:</p>
+      <pre><code>sh Borderust_*_linux-x86_64-setup.run</code></pre>
+      <p data-i18n="il2">On the first start, KDE asks whether Borderust may use mouse and keyboard.</p></div>
+  </div>
+  <p class="small" data-i18n="inst_n">Both computers need the same version and the same network.</p>
+</section>
+
+<section>
+  <h2 data-i18n="faq_h">Questions</h2>
+  <details><summary data-i18n="q1">Is this like Mouse without Borders?</summary><p data-i18n="a1">Yes, the idea is the same. Mouse without Borders only runs on Windows, while Borderust connects Windows and Linux.</p></details>
+  <details><summary data-i18n="q2">Does it send the picture of the screen?</summary><p data-i18n="a2">No. Each computer keeps its own screen. Borderust shares mouse, keyboard and clipboard.</p></details>
+  <details><summary data-i18n="q3">Does it run on GNOME, X11 or macOS?</summary><p data-i18n="a3">Borderust is made for KDE Plasma on Wayland. Other Linux desktops are untested, and there is no version for macOS.</p></details>
+  <details><summary data-i18n="q4">What does not work?</summary><p data-i18n="a4">Windows programs running as administrator and the Windows sign-in screen cannot be controlled.</p></details>
+</section>
+
+<section>
+  <div class="note"><b data-i18n="alpha_h">Alpha.</b> <span data-i18n="alpha_p">Borderust is young and has hardly been tested on real hardware. Every report helps.</span> <a href="https://github.com/Niklas970/Borderust/issues" data-i18n="alpha_l">Report an issue</a> <span id="appnote" style="color:var(--muted)"></span></div>
+</section>
+</main>
+
+<footer>
+  <span>© Niklas970 · MIT</span>
+  <span><a href="https://github.com/Niklas970/Borderust">GitHub</a> · <a href="https://github.com/Niklas970/Borderust/releases">Releases</a> · <a href="https://github.com/Niklas970/Borderust/blob/main/README.md">README</a></span>
+</footer>
+</div>
+
+<script>
+const T={de:{
+nav_features:"Funktionen",nav_install:"Installation",
+h1:"Eine Maus für Windows und Linux.",
+lead:"Schieb die Maus über den Bildschirmrand, und sie steuert den anderen Rechner. Tastatur und Zwischenablage gehen mit. Ohne Zusatzgerät, ohne Konto.",
+dl_win:"Für Windows laden",dl_linux:"Für Linux laden",dlinfo:"Windows 10/11 · Linux mit KDE Plasma · kostenlos · MIT-Lizenz",
+feat_h:"Was Borderust kann",
+f1h:"Über den Rand und zurück",f1p:"Die Maus wechselt auf der Seite, auf der der andere Bildschirm steht: links, rechts, oben oder unten.",
+f2h:"Die Tastatur geht mit",f2p:"Sie schreibt dort, wo die Maus ist.",
+f3h:"Gemeinsame Zwischenablage",f3p:"Hier kopieren, dort einfügen. Das geht mit Texten, Bildern und Dateien.",
+f4h:"Koppeln per Code",f4p:"Die Rechner finden sich selbst und zeigen dieselben sechs Ziffern. Adressen oder Schlüssel musst du nicht eintippen.",
+f5h:"Bis zu vier Nachbarn",f5p:"Einer auf jeder Seite. Zieh sie im Fenster dorthin, wo sie stehen.",
+f6h:"Bleibt in deinem Netzwerk",f6p:"Die Verbindung ist verschlüsselt, und nur gekoppelte Rechner kommen hinein. Kein Konto, keine Telemetrie.",
+f7h:"Kommt immer zurück",f7p:"Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfalltaste holt sie sofort.",
+f8h:"Kein Wechsel aus Versehen",f8p:"Stell eine Wartezeit am Rand ein oder sperr die Ecken. Unter Windows können Spiele im Vollbild die Maus behalten.",
+f9h:"Aussehen nach Wahl",f9p:"Neun Designs und neun Akzentfarben. Läuft im Tray und aktualisiert sich mit einem Klick.",
+setup_h:"In drei Schritten eingerichtet",
+s1:"<b>Code vergleichen.</b> Starte Borderust auf beiden Rechnern. Beide zeigen dieselben Ziffern.",
+s2:"<b>Seite wählen.</b> Ein Klick sagt, wo der andere Bildschirm steht.",
+s3:"<b>Fertig.</b> Beim nächsten Mal verbinden sich beide von selbst.",
+inst_h:"Installation",
+iw1:"<code>Borderust_*_x64-setup.exe</code> laden und starten. Admin-Rechte sind nicht nötig.",
+iw2:"Das Setup ist nicht signiert, deshalb warnt SmartScreen: „Weitere Informationen“ → „Trotzdem ausführen“. Fragt Windows nach der Firewall, erlaube den Zugriff.",
+il1:"Für KDE Plasma ab 6.1 unter Wayland. Setup laden und ohne Root starten:",
+il2:"Beim ersten Start fragt KDE, ob Borderust Maus und Tastatur benutzen darf.",
+inst_n:"Beide Rechner brauchen dieselbe Version und dasselbe Netzwerk.",
+faq_h:"Fragen",
+q1:"Ist das wie Mouse without Borders?",a1:"Ja, die Idee ist dieselbe. Mouse without Borders läuft nur unter Windows, Borderust verbindet Windows und Linux.",
+q2:"Wird das Bild übertragen?",a2:"Nein. Jeder Rechner behält seinen eigenen Bildschirm. Borderust teilt Maus, Tastatur und Zwischenablage.",
+q3:"Läuft es unter GNOME, X11 oder macOS?",a3:"Borderust ist für KDE Plasma unter Wayland gemacht. Andere Linux-Desktops sind nicht getestet, und eine Version für macOS gibt es nicht.",
+q4:"Was geht nicht?",a4:"Windows-Programme mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.",
+alpha_h:"Alpha.",alpha_p:"Borderust ist jung und kaum auf echter Hardware getestet. Jede Meldung hilft.",alpha_l:"Problem melden",
+app_note:"Die App selbst gibt es auf Deutsch und Englisch."},
+fr:{
+nav_features:"Fonctions",nav_install:"Installation",
+h1:"Une souris pour Windows et Linux.",
+lead:"Poussez la souris au-delà du bord de l’écran et elle contrôle l’autre ordinateur. Le clavier et le presse-papiers suivent. Sans matériel supplémentaire, sans compte.",
+dl_win:"Télécharger pour Windows",dl_linux:"Télécharger pour Linux",dlinfo:"Windows 10/11 · Linux avec KDE Plasma · gratuit · licence MIT",
+feat_h:"Ce que fait Borderust",
+f1h:"Au-delà du bord et retour",f1p:"La souris passe du côté où se trouve l’autre écran : à gauche, à droite, en haut ou en bas.",
+f2h:"Le clavier suit",f2p:"Il écrit là où se trouve la souris.",
+f3h:"Presse-papiers partagé",f3p:"Copiez ici, collez là-bas. Fonctionne avec les textes, les images et les fichiers.",
+f4h:"Association par code",f4p:"Les ordinateurs se trouvent tout seuls et affichent les mêmes six chiffres. Aucune adresse ni clé à saisir.",
+f5h:"Jusqu’à quatre voisins",f5p:"Un de chaque côté. Faites-les glisser dans la fenêtre à l’endroit où ils se trouvent.",
+f6h:"Reste dans votre réseau",f6p:"La connexion est chiffrée et seuls les ordinateurs associés y accèdent. Sans compte ni télémétrie.",
+f7h:"Revient toujours",f7p:"Si la connexion est coupée, la souris revient en trois secondes au plus. Un raccourci d’urgence la ramène aussitôt.",
+f8h:"Pas de passage involontaire",f8p:"Réglez un délai au bord ou bloquez les coins. Sous Windows, les jeux en plein écran peuvent garder la souris.",
+f9h:"L’apparence de votre choix",f9p:"Neuf styles et neuf couleurs. Reste dans la zone de notification et se met à jour en un clic.",
+setup_h:"Prêt en trois étapes",
+s1:"<b>Comparez le code.</b> Lancez Borderust sur les deux ordinateurs. Les deux affichent les mêmes chiffres.",
+s2:"<b>Choisissez le côté.</b> Un clic indique où se trouve l’autre écran.",
+s3:"<b>Terminé.</b> La prochaine fois, les deux se connectent tout seuls.",
+inst_h:"Installation",
+iw1:"Téléchargez et lancez <code>Borderust_*_x64-setup.exe</code>. Aucun droit administrateur requis.",
+iw2:"Le programme d’installation n’est pas signé, SmartScreen affiche donc un avertissement : « Informations complémentaires » → « Exécuter quand même ». Si Windows pose une question sur le pare-feu, autorisez l’accès.",
+il1:"Pour KDE Plasma 6.1 ou plus récent sous Wayland. Téléchargez le programme d’installation et lancez-le, sans root :",
+il2:"Au premier lancement, KDE demande si Borderust peut utiliser la souris et le clavier.",
+inst_n:"Les deux ordinateurs doivent avoir la même version et être sur le même réseau.",
+faq_h:"Questions",
+q1:"Est-ce comme Mouse without Borders ?",a1:"Oui, l’idée est la même. Mouse without Borders ne fonctionne que sous Windows, tandis que Borderust relie Windows et Linux.",
+q2:"L’image de l’écran est-elle transmise ?",a2:"Non. Chaque ordinateur garde son propre écran. Borderust partage la souris, le clavier et le presse-papiers.",
+q3:"Fonctionne-t-il avec GNOME, X11 ou macOS ?",a3:"Borderust est conçu pour KDE Plasma sous Wayland. Les autres bureaux Linux n’ont pas été testés et il n’existe pas de version pour macOS.",
+q4:"Qu’est-ce qui ne fonctionne pas ?",a4:"Les programmes Windows lancés en tant qu’administrateur et l’écran de connexion de Windows ne peuvent pas être contrôlés.",
+alpha_h:"Alpha.",alpha_p:"Borderust est jeune et a été peu testé sur du matériel réel. Chaque retour est utile.",alpha_l:"Signaler un problème",
+app_note:"L’application elle-même existe en allemand et en anglais."},
+es:{
+nav_features:"Funciones",nav_install:"Instalación",
+h1:"Un ratón para Windows y Linux.",
+lead:"Lleva el ratón más allá del borde de la pantalla y controlará el otro ordenador. El teclado y el portapapeles lo siguen. Sin hardware adicional y sin cuenta.",
+dl_win:"Descargar para Windows",dl_linux:"Descargar para Linux",dlinfo:"Windows 10/11 · Linux con KDE Plasma · gratis · licencia MIT",
+feat_h:"Qué hace Borderust",
+f1h:"Más allá del borde y de vuelta",f1p:"El ratón cambia por el lado donde está la otra pantalla: izquierda, derecha, arriba o abajo.",
+f2h:"El teclado lo sigue",f2p:"Escribe donde está el ratón.",
+f3h:"Portapapeles compartido",f3p:"Copia aquí y pega allí. Funciona con textos, imágenes y archivos.",
+f4h:"Emparejar con un código",f4p:"Los ordenadores se encuentran solos y muestran los mismos seis dígitos. No hay que escribir direcciones ni claves.",
+f5h:"Hasta cuatro vecinos",f5p:"Uno a cada lado. Arrástralos en la ventana al lugar donde están.",
+f6h:"Se queda en tu red",f6p:"La conexión está cifrada y solo entran los ordenadores emparejados. Sin cuenta ni telemetría.",
+f7h:"Siempre vuelve",f7p:"Si se corta la conexión, el ratón vuelve en tres segundos como máximo. Un atajo de emergencia lo trae al instante.",
+f8h:"Sin cambios por accidente",f8p:"Ajusta una espera en el borde o bloquea las esquinas. En Windows, los juegos a pantalla completa pueden retener el ratón.",
+f9h:"El aspecto que quieras",f9p:"Nueve estilos y nueve colores. Vive en la bandeja y se actualiza con un clic.",
+setup_h:"Listo en tres pasos",
+s1:"<b>Compara el código.</b> Abre Borderust en ambos ordenadores. Los dos muestran los mismos dígitos.",
+s2:"<b>Elige el lado.</b> Un clic indica dónde está la otra pantalla.",
+s3:"<b>Listo.</b> La próxima vez se conectan solos.",
+inst_h:"Instalación",
+iw1:"Descarga y ejecuta <code>Borderust_*_x64-setup.exe</code>. No requiere permisos de administrador.",
+iw2:"El instalador no está firmado, por eso SmartScreen avisa: «Más información» → «Ejecutar de todas formas». Si Windows pregunta por el firewall, permite el acceso.",
+il1:"Para KDE Plasma 6.1 o posterior en Wayland. Descarga el instalador y ejecútalo, sin root:",
+il2:"La primera vez, KDE pregunta si Borderust puede usar el ratón y el teclado.",
+inst_n:"Ambos ordenadores necesitan la misma versión y la misma red.",
+faq_h:"Preguntas",
+q1:"¿Es como Mouse without Borders?",a1:"Sí, la idea es la misma. Mouse without Borders solo funciona en Windows, mientras que Borderust conecta Windows y Linux.",
+q2:"¿Transmite la imagen de la pantalla?",a2:"No. Cada ordenador conserva su propia pantalla. Borderust comparte el ratón, el teclado y el portapapeles.",
+q3:"¿Funciona con GNOME, X11 o macOS?",a3:"Borderust está hecho para KDE Plasma en Wayland. Otros escritorios de Linux no se han probado y no hay versión para macOS.",
+q4:"¿Qué no funciona?",a4:"No se pueden controlar los programas de Windows ejecutados como administrador ni la pantalla de inicio de sesión de Windows.",
+alpha_h:"Alfa.",alpha_p:"Borderust es joven y apenas se ha probado en equipos reales. Cada aviso ayuda.",alpha_l:"Informar de un problema",
+app_note:"La aplicación está disponible en alemán e inglés."},
+it:{
+nav_features:"Funzioni",nav_install:"Installazione",
+h1:"Un mouse per Windows e Linux.",
+lead:"Spingi il mouse oltre il bordo dello schermo e controllerà l’altro computer. Tastiera e appunti lo seguono. Senza hardware aggiuntivo e senza account.",
+dl_win:"Scarica per Windows",dl_linux:"Scarica per Linux",dlinfo:"Windows 10/11 · Linux con KDE Plasma · gratuito · licenza MIT",
+feat_h:"Cosa fa Borderust",
+f1h:"Oltre il bordo e ritorno",f1p:"Il mouse passa dal lato in cui si trova l’altro schermo: sinistra, destra, sopra o sotto.",
+f2h:"La tastiera lo segue",f2p:"Scrive dove si trova il mouse.",
+f3h:"Appunti condivisi",f3p:"Copia qui, incolla là. Funziona con testi, immagini e file.",
+f4h:"Abbinamento con codice",f4p:"I computer si trovano da soli e mostrano le stesse sei cifre. Non ci sono indirizzi o chiavi da digitare.",
+f5h:"Fino a quattro vicini",f5p:"Uno per lato. Trascinali nella finestra dove si trovano.",
+f6h:"Resta nella tua rete",f6p:"La connessione è cifrata ed entrano solo i computer abbinati. Nessun account, nessuna telemetria.",
+f7h:"Torna sempre",f7p:"Se la connessione si interrompe, il mouse torna entro tre secondi. Una scorciatoia di emergenza lo riporta subito.",
+f8h:"Nessun passaggio per sbaglio",f8p:"Imposta un’attesa al bordo o blocca gli angoli. Su Windows i giochi a schermo intero possono trattenere il mouse.",
+f9h:"L’aspetto che vuoi",f9p:"Nove stili e nove colori. Resta nell’area di notifica e si aggiorna con un clic.",
+setup_h:"Pronto in tre passi",
+s1:"<b>Confronta il codice.</b> Avvia Borderust su entrambi i computer. Tutti e due mostrano le stesse cifre.",
+s2:"<b>Scegli il lato.</b> Un clic indica dove si trova l’altro schermo.",
+s3:"<b>Fatto.</b> La prossima volta si collegano da soli.",
+inst_h:"Installazione",
+iw1:"Scarica ed esegui <code>Borderust_*_x64-setup.exe</code>. Non servono diritti di amministratore.",
+iw2:"Il programma di installazione non è firmato, quindi SmartScreen avvisa: «Ulteriori informazioni» → «Esegui comunque». Se Windows chiede del firewall, consenti l’accesso.",
+il1:"Per KDE Plasma 6.1 o successivo su Wayland. Scarica il programma di installazione ed eseguilo, senza root:",
+il2:"Al primo avvio KDE chiede se Borderust può usare mouse e tastiera.",
+inst_n:"Entrambi i computer devono avere la stessa versione e la stessa rete.",
+faq_h:"Domande",
+q1:"È come Mouse without Borders?",a1:"Sì, l’idea è la stessa. Mouse without Borders funziona solo su Windows, mentre Borderust collega Windows e Linux.",
+q2:"Trasmette l’immagine dello schermo?",a2:"No. Ogni computer mantiene il proprio schermo. Borderust condivide mouse, tastiera e appunti.",
+q3:"Funziona con GNOME, X11 o macOS?",a3:"Borderust è fatto per KDE Plasma su Wayland. Altri desktop Linux non sono stati provati e non esiste una versione per macOS.",
+q4:"Che cosa non funziona?",a4:"I programmi Windows eseguiti come amministratore e la schermata di accesso di Windows non si possono controllare.",
+alpha_h:"Alfa.",alpha_p:"Borderust è giovane ed è stato provato poco su hardware reale. Ogni segnalazione aiuta.",alpha_l:"Segnala un problema",
+app_note:"L’app è disponibile in tedesco e inglese."},
+nl:{
+nav_features:"Functies",nav_install:"Installatie",
+h1:"Eén muis voor Windows en Linux.",
+lead:"Duw de muis over de rand van het scherm en hij bestuurt de andere computer. Toetsenbord en klembord gaan mee. Zonder extra hardware, zonder account.",
+dl_win:"Downloaden voor Windows",dl_linux:"Downloaden voor Linux",dlinfo:"Windows 10/11 · Linux met KDE Plasma · gratis · MIT-licentie",
+feat_h:"Wat Borderust kan",
+f1h:"Over de rand en terug",f1p:"De muis wisselt aan de kant waar het andere scherm staat: links, rechts, boven of onder.",
+f2h:"Het toetsenbord gaat mee",f2p:"Het typt waar de muis is.",
+f3h:"Gedeeld klembord",f3p:"Hier kopiëren, daar plakken. Werkt met tekst, afbeeldingen en bestanden.",
+f4h:"Koppelen met een code",f4p:"De computers vinden elkaar vanzelf en tonen dezelfde zes cijfers. Je hoeft geen adressen of sleutels in te typen.",
+f5h:"Tot vier buren",f5p:"Eén aan elke kant. Sleep ze in het venster naar de plek waar ze staan.",
+f6h:"Blijft in je netwerk",f6p:"De verbinding is versleuteld en alleen gekoppelde computers komen erin. Geen account, geen telemetrie.",
+f7h:"Komt altijd terug",f7p:"Valt de verbinding weg, dan is de muis binnen drie seconden terug. Een noodtoets haalt hem meteen terug.",
+f8h:"Niet per ongeluk wisselen",f8p:"Stel een wachttijd aan de rand in of blokkeer de hoeken. Op Windows kunnen games op volledig scherm de muis vasthouden.",
+f9h:"Ziet eruit zoals jij wilt",f9p:"Negen stijlen en negen kleuren. Staat in het systeemvak en werkt zichzelf bij met één klik.",
+setup_h:"Klaar in drie stappen",
+s1:"<b>Vergelijk de code.</b> Start Borderust op beide computers. Beide tonen dezelfde cijfers.",
+s2:"<b>Kies de kant.</b> Eén klik geeft aan waar het andere scherm staat.",
+s3:"<b>Klaar.</b> De volgende keer maken ze vanzelf verbinding.",
+inst_h:"Installatie",
+iw1:"Download en start <code>Borderust_*_x64-setup.exe</code>. Beheerdersrechten zijn niet nodig.",
+iw2:"De installer is niet ondertekend, daarom waarschuwt SmartScreen: “Meer informatie” → “Toch uitvoeren”. Vraagt Windows naar de firewall, sta de toegang dan toe.",
+il1:"Voor KDE Plasma 6.1 of nieuwer op Wayland. Download de installer en start hem, zonder root:",
+il2:"Bij de eerste start vraagt KDE of Borderust muis en toetsenbord mag gebruiken.",
+inst_n:"Beide computers hebben dezelfde versie en hetzelfde netwerk nodig.",
+faq_h:"Vragen",
+q1:"Is dit zoals Mouse without Borders?",a1:"Ja, het idee is hetzelfde. Mouse without Borders werkt alleen op Windows, Borderust verbindt Windows en Linux.",
+q2:"Wordt het schermbeeld verstuurd?",a2:"Nee. Elke computer houdt zijn eigen scherm. Borderust deelt muis, toetsenbord en klembord.",
+q3:"Werkt het met GNOME, X11 of macOS?",a3:"Borderust is gemaakt voor KDE Plasma op Wayland. Andere Linux-desktops zijn niet getest en er is geen versie voor macOS.",
+q4:"Wat werkt niet?",a4:"Windows-programma’s die als administrator draaien en het aanmeldscherm van Windows kunnen niet worden bestuurd.",
+alpha_h:"Alfa.",alpha_p:"Borderust is jong en nauwelijks op echte hardware getest. Elke melding helpt.",alpha_l:"Probleem melden",
+app_note:"De app zelf is beschikbaar in het Duits en Engels."},
+pl:{
+nav_features:"Funkcje",nav_install:"Instalacja",
+h1:"Jedna mysz dla Windows i Linuksa.",
+lead:"Przesuń mysz poza krawędź ekranu, a zacznie sterować drugim komputerem. Klawiatura i schowek idą razem z nią. Bez dodatkowego sprzętu i bez konta.",
+dl_win:"Pobierz dla Windows",dl_linux:"Pobierz dla Linuksa",dlinfo:"Windows 10/11 · Linux z KDE Plasma · za darmo · licencja MIT",
+feat_h:"Co potrafi Borderust",
+f1h:"Poza krawędź i z powrotem",f1p:"Mysz przechodzi po tej stronie, po której stoi drugi ekran: z lewej, z prawej, u góry lub u dołu.",
+f2h:"Klawiatura idzie razem z myszą",f2p:"Pisze tam, gdzie jest mysz.",
+f3h:"Wspólny schowek",f3p:"Kopiuj tutaj, wklej tam. Działa z tekstem, obrazami i plikami.",
+f4h:"Parowanie kodem",f4p:"Komputery same się odnajdują i pokazują te same sześć cyfr. Nie trzeba wpisywać adresów ani kluczy.",
+f5h:"Do czterech sąsiadów",f5p:"Po jednym z każdej strony. Przeciągnij je w oknie tam, gdzie stoją.",
+f6h:"Zostaje w twojej sieci",f6p:"Połączenie jest szyfrowane i dostęp mają tylko sparowane komputery. Bez konta i bez telemetrii.",
+f7h:"Zawsze wraca",f7p:"Gdy połączenie się zerwie, mysz wraca w ciągu trzech sekund. Skrót awaryjny przywraca ją od razu.",
+f8h:"Bez przypadkowych przejść",f8p:"Ustaw opóźnienie przy krawędzi lub zablokuj rogi. W Windows gry pełnoekranowe mogą zatrzymać mysz.",
+f9h:"Wygląd według uznania",f9p:"Dziewięć stylów i dziewięć kolorów. Działa w zasobniku i aktualizuje się jednym kliknięciem.",
+setup_h:"Gotowe w trzech krokach",
+s1:"<b>Porównaj kod.</b> Uruchom Borderust na obu komputerach. Oba pokazują te same cyfry.",
+s2:"<b>Wybierz stronę.</b> Jedno kliknięcie wskazuje, gdzie stoi drugi ekran.",
+s3:"<b>Gotowe.</b> Następnym razem połączą się same.",
+inst_h:"Instalacja",
+iw1:"Pobierz i uruchom <code>Borderust_*_x64-setup.exe</code>. Uprawnienia administratora nie są potrzebne.",
+iw2:"Instalator nie jest podpisany, więc SmartScreen ostrzega: „Więcej informacji” → „Uruchom mimo to”. Jeśli Windows zapyta o zaporę, zezwól na dostęp.",
+il1:"Dla KDE Plasma 6.1 lub nowszej na Waylandzie. Pobierz instalator i uruchom go, bez roota:",
+il2:"Przy pierwszym uruchomieniu KDE pyta, czy Borderust może używać myszy i klawiatury.",
+inst_n:"Oba komputery potrzebują tej samej wersji i tej samej sieci.",
+faq_h:"Pytania",
+q1:"Czy to jest jak Mouse without Borders?",a1:"Tak, pomysł jest ten sam. Mouse without Borders działa tylko w Windows, a Borderust łączy Windows i Linuksa.",
+q2:"Czy przesyła obraz ekranu?",a2:"Nie. Każdy komputer zachowuje własny ekran. Borderust współdzieli mysz, klawiaturę i schowek.",
+q3:"Czy działa z GNOME, X11 lub macOS?",a3:"Borderust powstał dla KDE Plasma na Waylandzie. Inne pulpity Linuksa nie były testowane, a wersji dla macOS nie ma.",
+q4:"Co nie działa?",a4:"Nie można sterować programami Windows uruchomionymi jako administrator ani ekranem logowania Windows.",
+alpha_h:"Alfa.",alpha_p:"Borderust jest młody i prawie nie był testowany na prawdziwym sprzęcie. Każde zgłoszenie pomaga.",alpha_l:"Zgłoś problem",
+app_note:"Sama aplikacja jest dostępna po niemiecku i angielsku."}};
+const NAMES={en:"English",de:"Deutsch",fr:"Français",es:"Español",it:"Italiano",nl:"Nederlands",pl:"Polski"};
+// English stands in the page itself.
+const texts=document.querySelectorAll("[data-i18n]");
+T.en={app_note:"The app itself is available in German and English."};
+texts.forEach(e=>T.en[e.dataset.i18n]=e.innerHTML);
+const sel=document.getElementById("lang");
+for(const k in NAMES)sel.add(new Option(NAMES[k],k));
+function setLang(l){
+  document.documentElement.lang=l;
+  texts.forEach(e=>e.innerHTML=T[l][e.dataset.i18n]);
+  document.getElementById("appnote").textContent=T[l].app_note;
+  sel.value=l;
+}
+sel.onchange=()=>{setLang(sel.value);try{localStorage.setItem("lang",sel.value)}catch(e){}};
+let l=null;try{l=localStorage.getItem("lang")}catch(e){}
+l=NAMES[l]?l:(navigator.language||"en").slice(0,2).toLowerCase();
+setLang(NAMES[l]?l:"en");
+
+const win=document.getElementById("win"),linux=document.getElementById("linux");
+if(/Linux/.test(navigator.userAgent)&&!/Android/.test(navigator.userAgent)){
+  win.classList.remove("main");linux.classList.add("main");linux.after(win);
+}
+fetch("https://api.github.com/repos/Niklas970/Borderust/releases/latest").then(r=>r.ok?r.json():null).then(j=>{
+  if(!j)return;
+  document.getElementById("alpha").textContent="Alpha "+j.tag_name.replace(/^v/,"");
+  const find=end=>(j.assets||[]).find(a=>a.name.endsWith(end));
+  const w=find("_x64-setup.exe"),x=find("_linux-x86_64-setup.run");
+  if(w)win.href=w.browser_download_url;
+  if(x)linux.href=x.browser_download_url;
+}).catch(()=>{});
+</script>
+</body>
+</html>
