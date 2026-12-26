@@ -55,6 +55,7 @@ const SCREEN_CHECK_MS: u32 = 2000;
 const PUSH_PAUSE: Duration = Duration::from_millis(150);
 /// Windows inserts this left Ctrl before AltGr and does so again over there.
 const ALT_GR_CTRL: u32 = 0x21d;
+const TEST_MARK: usize = 0x7e57;
 
 /// Shared between the hook thread and the task that executes commands.
 struct Shared {
@@ -338,8 +339,9 @@ unsafe extern "system" fn on_mouse(code: i32, kind: WPARAM, data: LPARAM) -> LRE
     {
         // SAFETY: for HC_ACTION, `data` points to this structure.
         let info = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
-        // Injected events come from a program, for example from ourselves.
-        if info.flags & LLMHF_INJECTED == 0 && hook.mouse(kind as u32, info) {
+        if !is_imitated(info.flags & LLMHF_INJECTED != 0, info.dwExtraInfo)
+            && hook.mouse(kind as u32, info)
+        {
             return 1;
         }
     }
@@ -353,12 +355,18 @@ unsafe extern "system" fn on_key(code: i32, kind: WPARAM, data: LPARAM) -> LRESU
     {
         // SAFETY: for HC_ACTION, `data` points to this structure.
         let info = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
-        if info.flags & LLKHF_INJECTED == 0 && hook.key(info) {
+        if !is_imitated(info.flags & LLKHF_INJECTED != 0, info.dwExtraInfo) && hook.key(info) {
             return 1;
         }
     }
     // SAFETY: passes the unchanged arguments on, as required.
     unsafe { CallNextHookEx(null_mut(), code, kind, data) }
+}
+
+/// Injected events come from a program, for example from ourselves. The tests
+/// mark theirs, because nobody touches a real mouse there.
+fn is_imitated(injected: bool, mark: usize) -> bool {
+    injected && !(cfg!(test) && mark == TEST_MARK)
 }
 
 fn is_fullscreen() -> bool {
@@ -832,5 +840,115 @@ mod tests {
         assert!(!is_visible(), "the pointer is still there");
         uncover(window);
         assert!(is_visible(), "the pointer stays hidden");
+    }
+
+    /// What a real mouse or keyboard would do.
+    fn touch(input: INPUT_0, kind: INPUT_TYPE) {
+        let input = INPUT {
+            r#type: kind,
+            Anonymous: input,
+        };
+        // SAFETY: passes exactly one valid structure and its size.
+        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        assert_eq!(sent, 1);
+    }
+
+    fn push(dx: i32) {
+        let mi = MOUSEINPUT {
+            dx,
+            dwFlags: MOUSEEVENTF_MOVE,
+            dwExtraInfo: TEST_MARK,
+            ..Default::default()
+        };
+        touch(INPUT_0 { mi }, INPUT_MOUSE);
+    }
+
+    fn strike(key: Key, pressed: bool) {
+        let (scan, _) = keys::to_scan_code(key).unwrap();
+        let up = if pressed { 0 } else { KEYEVENTF_KEYUP };
+        let ki = KEYBDINPUT {
+            wScan: scan,
+            dwFlags: KEYEVENTF_SCANCODE | up,
+            dwExtraInfo: TEST_MARK,
+            ..Default::default()
+        };
+        touch(INPUT_0 { ki }, INPUT_KEYBOARD);
+    }
+
+    async fn pause(milliseconds: u64) {
+        tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the real mouse and keyboard"]
+    async fn the_real_keyboard_goes_along() {
+        let watch = Watch {
+            edges: vec![Edge::Right],
+            fullscreen_lock: false,
+            ..Watch::new(&Config::default())
+        };
+        let mut mouse = open(watch).unwrap();
+        let start = pixel(mouse.screen.entry(Edge::Right, 0.5));
+        // SAFETY: plain function call without pointers.
+        unsafe { SetCursorPos(start.x, start.y) };
+        for _ in 0..5 {
+            push(20);
+            pause(20).await;
+        }
+        let (a, b, c) = (Key(30), Key(48), Key(46));
+        let typed = [
+            (a, true),
+            (a, false),
+            (b, true),
+            (c, true),
+            (b, false),
+            (c, false),
+            (a, true),
+            (a, false),
+        ];
+        for (key, pressed) in typed {
+            strike(key, pressed);
+            // The keyboard repeats what is held.
+            if pressed {
+                pause(50).await;
+                strike(key, true);
+            }
+            push(1);
+            pause(50).await;
+        }
+        let mut heard = vec![];
+        while let Ok(event) = mouse.events.try_recv() {
+            if let CaptureEvent::Key { key, pressed } = event {
+                heard.push((key, pressed));
+            }
+        }
+        assert!(
+            mouse
+                .commands
+                .send(DeviceCommand::Release { at: None })
+                .is_ok()
+        );
+        assert_eq!(heard.len(), typed.len(), "keys got lost or came twice");
+        assert_eq!(heard, typed);
+
+        // The other direction: the peer types here.
+        let is_down = |key| {
+            let (scan, _) = keys::to_scan_code(key).unwrap();
+            // SAFETY: plain function calls without pointers.
+            unsafe { GetAsyncKeyState(MapVirtualKeyW(scan.into(), MAPVK_VSC_TO_VK_EX) as i32) < 0 }
+        };
+        for key in [a, b, a] {
+            for pressed in [true, false] {
+                mouse
+                    .commands
+                    .send(DeviceCommand::Key { key, pressed })
+                    .unwrap();
+                pause(100).await;
+                assert_eq!(is_down(key), pressed);
+            }
+            // Long enough for a repetition.
+            pause(1100).await;
+            assert!(!is_down(key), "the key is held on");
+        }
     }
 }
