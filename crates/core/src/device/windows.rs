@@ -39,7 +39,7 @@ use windows_sys::{
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
 use crate::{
-    journal,
+    journal::{self, Station},
     keys::{self, Held},
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
@@ -634,7 +634,14 @@ async fn execute_commands(shared: &Shared, mut commands: UnboundedReceiver<Devic
             DeviceCommand::Scroll { x, y } => scroll(x, y),
             DeviceCommand::Key { key, pressed } => {
                 repeat.update(key, pressed);
-                send_key(key, pressed)
+                let sent = send_key(key, pressed);
+                let station = if sent {
+                    Station::Imitated
+                } else {
+                    Station::Refused
+                };
+                journal::count_key(station, pressed);
+                sent
             }
         };
         // Happens on the lock screen, among others. Once is enough.

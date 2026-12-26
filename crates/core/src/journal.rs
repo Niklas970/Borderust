@@ -3,7 +3,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,6 +18,40 @@ use crate::{
 const LONGEST: usize = 100;
 
 static NOTES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// Where a key passes by on its way to the other computer. Only counted, so
+/// the report shows where keys get lost, but not which.
+#[derive(Debug, Clone, Copy)]
+pub enum Station {
+    /// Read from the own keyboard.
+    Read,
+    /// Arrived from the peer.
+    Received,
+    /// Handed to the desktop.
+    Imitated,
+    /// The desktop did not take it.
+    Refused,
+}
+
+/// Pressed and released, for every [`Station`].
+static KEYS: [[AtomicU32; 2]; 4] = [const { [const { AtomicU32::new(0) }; 2] }; 4];
+
+pub fn count_key(station: Station, pressed: bool) {
+    KEYS[station as usize][usize::from(!pressed)].fetch_add(1, Ordering::Relaxed);
+}
+
+fn keys() -> String {
+    use Station::{Imitated, Read, Received, Refused};
+    let counts = [Read, Received, Imitated, Refused].map(|station| {
+        let [pressed, released] = &KEYS[station as usize];
+        let (pressed, released) = (
+            pressed.load(Ordering::Relaxed),
+            released.load(Ordering::Relaxed),
+        );
+        format!("{station:?} {pressed}/{released}")
+    });
+    format!("Keys pressed/released: {}", counts.join(", "))
+}
 
 pub fn note(text: impl AsRef<str>) {
     let line = format!("{} {}", time(SystemTime::now()), text.as_ref());
@@ -32,6 +69,7 @@ pub fn report(version: &str, settings: &Settings, checks: &[Check]) -> String {
         format!("Borderust {version}"),
         system(),
         format!("{settings:?}"),
+        keys(),
         String::new(),
     ];
     lines.extend(checks.iter().map(|check| {
@@ -132,6 +170,7 @@ mod tests {
         let report = report("1.2.3", &Settings::default(), &[check]);
         assert!(report.starts_with("Borderust 1.2.3\n"));
         assert!(report.contains("- Network: No cable"));
+        assert!(report.contains("Keys pressed/released: Read "));
         assert!(report.contains("config.toml is missing"));
         assert!(!report.contains(home.to_str().unwrap()));
     }
