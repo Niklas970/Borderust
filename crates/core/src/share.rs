@@ -25,7 +25,7 @@ use crate::{
     discovery,
     engine::{Engine, Input, Output, Place},
     identity::Fingerprint,
-    journal,
+    journal::{self, Station},
     link::{Channel, Link, Receiver as LinkReceiver, Sender},
     lock,
     meeting::Arrival,
@@ -316,6 +316,9 @@ pub async fn run(
         tokio::select! {
             event = mouse.events.recv() => match event {
                 Some(event) => {
+                    if let CaptureEvent::Key { pressed, .. } = event {
+                        journal::count_key(Station::Read, pressed);
+                    }
                     let moved = matches!(event, CaptureEvent::ScreenChanged(_));
                     if !moved {
                         share.used = Some(Instant::now());
@@ -522,7 +525,12 @@ impl<W: FnMut(Event)> Share<W> {
                     });
                 }
             }
-            News::Message(message) => self.handle(Input::Message(edge, message)).await,
+            News::Message(message) => {
+                if let Message::Key { pressed, .. } = message {
+                    journal::count_key(Station::Received, pressed);
+                }
+                self.handle(Input::Message(edge, message)).await;
+            }
         }
     }
 

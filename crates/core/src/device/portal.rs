@@ -42,7 +42,8 @@ use tokio::{
 use super::{CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
     config::HoldKey,
-    desktop_entry, journal,
+    desktop_entry,
+    journal::{self, Station},
     keys::{Combination, Held, in_mask},
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen, Segment},
@@ -786,6 +787,7 @@ impl Control {
     fn forget(&mut self, device: &Device) {
         for slot in [&mut self.pointer, &mut self.keyboard] {
             if slot.as_ref() == Some(device) {
+                journal::note("the desktop took a device away");
                 *slot = None;
             }
         }
@@ -798,6 +800,9 @@ impl Control {
             _ => &self.pointer,
         };
         let Some(device) = device else {
+            if let DeviceCommand::Key { pressed, .. } = command {
+                journal::count_key(Station::Refused, *pressed);
+            }
             return Ok(());
         };
         match command {
@@ -830,6 +835,7 @@ impl Control {
                         KeyState::Released
                     };
                     keyboard.key(key.0.into(), state);
+                    journal::count_key(Station::Imitated, *pressed);
                 }
             }
             DeviceCommand::Release { .. } | DeviceCommand::Watch(_) => return Ok(()),
