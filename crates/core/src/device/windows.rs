@@ -39,10 +39,11 @@ use windows_sys::{
 
 use super::{Action, CaptureEvent, DeviceCommand, Mouse, Watch};
 use crate::{
+    identity::Fingerprint,
     journal::{self, Station},
     keys::{self, Held},
-    protocol::{Button, Edge, Key},
-    screen::{Point, Rect, Screen},
+    protocol::{Button, Key},
+    screen::{Point, Rect, Screen, Side},
     tr,
 };
 
@@ -101,8 +102,8 @@ struct Hook {
     /// Keys whose press Windows has seen. It must also see their release.
     known: RefCell<Vec<Key>>,
     /// First and last time the mouse pushed against an edge.
-    push: Cell<Option<(Edge, Instant, Instant)>>,
-    last_edge: Cell<Option<Edge>>,
+    push: Cell<Option<(Side, Instant, Instant)>>,
+    last: Cell<Option<Fingerprint>>,
 }
 
 thread_local! {
@@ -140,7 +141,7 @@ pub fn open(watch: Watch) -> Result<Mouse> {
                 held: RefCell::default(),
                 known: RefCell::default(),
                 push: Cell::new(None),
-                last_edge: Cell::new(None),
+                last: Cell::new(None),
             };
             run_hooks(hook, &ready_in);
         }
@@ -407,7 +408,7 @@ impl Hook {
             }
             let shortcut = watch.shortcut(&self.held.borrow(), key);
             match shortcut {
-                Some(Action::Switch(edge)) => self.switch(&watch, edge),
+                Some(Action::Switch(who)) => self.switch(&watch, who),
                 Some(Action::Stay) => {
                     let _ = self.events.send(CaptureEvent::Stay);
                 }
@@ -436,22 +437,17 @@ impl Hook {
         true
     }
 
-    /// Brings the mouse to the peer at `edge` or to the one visited last. If it
-    /// is already there, brings it back.
-    fn switch(&self, watch: &Watch, edge: Option<Edge>) {
+    /// Brings the mouse to this peer or to the one visited last. If it is
+    /// already there, brings it back.
+    fn switch(&self, watch: &Watch, who: Option<Fingerprint>) {
         if self.shared.release(None) {
             let _ = self.events.send(CaptureEvent::Stopped);
-            if edge.is_none() || edge == self.last_edge.get() {
+            if who.is_none() || who == self.last.get() {
                 return;
             }
         }
-        let last = edge
-            .or(self.last_edge.get())
-            .filter(|e| watch.edges.contains(e));
-        if let (Some(edge), Some(at)) = (last.or(watch.edges.first().copied()), cursor()) {
-            let screen = self.screen.borrow().with_passages(&watch.passages);
-            let position = screen.position(edge, point(at));
-            self.capture(edge, position, at);
+        if let (Some((to, arrival)), Some(at)) = (watch.target(who, self.last.get()), cursor()) {
+            self.capture(to, arrival, at);
         }
     }
 
@@ -501,41 +497,53 @@ impl Hook {
         };
         let watch = self.shared.watch();
         let crossing = {
-            let screen = self.screen.borrow().with_passages(&watch.passages);
-            let at = |edge| screen.crossing(point(from), point(to), edge, 0.0);
-            watch
-                .edges
+            let screen = self.screen.borrow();
+            let monitors = screen.monitors();
+            let known = watch
+                .ways
                 .iter()
-                .find_map(|edge| Some((*edge, at(*edge)?)))
-                .filter(|(edge, at)| !screen.in_corner(*edge, *at, watch.corner.into()))
+                .filter(|way| monitors.contains(&way.exit.monitor));
+            known
+                .filter_map(|way| Some((*way, way.exit.crossing(point(from), point(to), 0.0)?)))
+                .find(|(way, at)| !way.exit.in_corner(*at, watch.corner.into()))
         };
-        let Some((edge, position)) = crossing else {
+        let Some((way, position)) = crossing else {
+            return false;
+        };
+        let Some(peer) = way.to else {
             return false;
         };
         if watch.stay || !self.held.borrow().has(watch.hold_key) {
             return false;
         }
-        if !self.pushed_long_enough(edge, watch.delay) || (watch.fullscreen_lock && is_fullscreen())
-        {
+        if watch.fullscreen_lock && is_fullscreen() {
             return false;
         }
-        self.capture(edge, position, from);
+        if !self.pushed_long_enough(way.exit, watch.delay) {
+            // Between two monitors Windows would let the pointer through
+            // before the time is over.
+            return self
+                .screen
+                .borrow()
+                .is_inner(way.exit.edge, &way.exit.monitor);
+        }
+        self.capture(peer, way.entrance.entry(position), from);
         true
     }
 
-    fn pushed_long_enough(&self, edge: Edge, delay: Duration) -> bool {
+    fn pushed_long_enough(&self, side: Side, delay: Duration) -> bool {
         let now = Instant::now();
         let first = match self.push.get() {
-            Some((same, first, last)) if same == edge && now - last < PUSH_PAUSE => first,
+            Some((same, first, last)) if same == side && now - last < PUSH_PAUSE => first,
             _ => now,
         };
-        self.push.set(Some((edge, first, now)));
+        self.push.set(Some((side, first, now)));
         now - first >= delay
     }
 
-    fn capture(&self, edge: Edge, position: f32, from: POINT) {
+    fn capture(&self, to: Fingerprint, at: Point, from: POINT) {
         self.push.set(None);
-        self.last_edge.set(Some(edge));
+        self.last.set(Some(to));
         let center = pixel(self.screen.borrow().center());
         *self
             .shared
@@ -547,7 +555,7 @@ impl Hook {
         // At the edge, Windows could cut off movements towards the outside.
         // SAFETY: plain function call without pointers.
         unsafe { SetCursorPos(center.x, center.y) };
-        let _ = self.events.send(CaptureEvent::Crossed { edge, position });
+        let _ = self.events.send(CaptureEvent::Crossed { to, at });
     }
 }
 
@@ -810,7 +818,30 @@ fn scroll(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::{config::Config, plan::Way, protocol::Edge};
+
+    const PEER: Fingerprint = Fingerprint::from_bytes([1; 32]);
+
+    /// The right edge of the first monitor.
+    fn right(screen: &Screen) -> Side {
+        Side::whole(screen.monitors()[0], Edge::Right)
+    }
+
+    /// It leads to a peer.
+    fn watch() -> Watch {
+        let exit = right(&read_screen().unwrap());
+        let way = Way {
+            from: None,
+            exit,
+            to: Some(PEER),
+            entrance: exit,
+        };
+        Watch {
+            ways: vec![way],
+            fullscreen_lock: false,
+            ..Watch::new(&Config::default())
+        }
+    }
 
     #[test]
     fn every_pixel_is_reachable() {
@@ -828,7 +859,7 @@ mod tests {
     async fn the_real_pointer_follows_and_hides() {
         let mouse = open(Watch::new(&Config::default())).unwrap();
         for position in [0.2, 0.8] {
-            let target = mouse.screen.entry(Edge::Right, position);
+            let target = right(&mouse.screen).entry(position);
             mouse.commands.send(DeviceCommand::MoveTo(target)).unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             let (seen, wanted) = (cursor().unwrap(), pixel(target));
@@ -910,12 +941,7 @@ mod tests {
                 unsafe { SwapMouseButton(0) };
             }
         }
-        let mut mouse = open(Watch {
-            edges: vec![Edge::Right],
-            fullscreen_lock: false,
-            ..Watch::new(&Config::default())
-        })
-        .unwrap();
+        let mut mouse = open(watch()).unwrap();
         // SAFETY: plain function call without pointers.
         unsafe { SwapMouseButton(1) };
         let _swapped = Swapped;
@@ -932,7 +958,7 @@ mod tests {
         }
 
         // The other direction: the right button is the one that selects.
-        let start = pixel(mouse.screen.entry(Edge::Right, 0.5));
+        let start = pixel(right(&mouse.screen).entry(0.5));
         // SAFETY: plain function call without pointers.
         unsafe { SetCursorPos(start.x, start.y) };
         for _ in 0..5 {
@@ -967,13 +993,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses the real mouse and keyboard"]
     async fn the_real_keyboard_goes_along() {
-        let watch = Watch {
-            edges: vec![Edge::Right],
-            fullscreen_lock: false,
-            ..Watch::new(&Config::default())
-        };
-        let mut mouse = open(watch).unwrap();
-        let start = pixel(mouse.screen.entry(Edge::Right, 0.5));
+        let mut mouse = open(watch()).unwrap();
+        let start = pixel(right(&mouse.screen).entry(0.5));
         // SAFETY: plain function call without pointers.
         unsafe { SetCursorPos(start.x, start.y) };
         for _ in 0..5 {

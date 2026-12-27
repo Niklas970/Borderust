@@ -42,13 +42,13 @@ Stand Dezember 2026.
 - **Die Tastatur kommt mit.** Sie schreibt dort, wo die Maus ist.
 - **Gemeinsame Zwischenablage.** Kopierte Texte, Bilder und Dateien gehen mit der Maus mit, auf Wunsch nur bei einzelnen Rechnern. Was ein Passwort-Manager als geheim markiert, bleibt da, wo es ist.
 - **Dateien direkt senden.** Such Dateien aus, und sie landen im Download-Ordner des anderen Rechners. Ein Kopieren und Einfügen ist nicht nötig.
-- **Bis zu vier Nachbarn.** Einer an jeder Seite. Im Fenster ziehst du sie dorthin, wo sie stehen.
+- **Frei anordnen.** Im Fenster ziehst du jeden einzelnen Bildschirm dorthin, wo er steht, mit Umschalt den ganzen Rechner. Ein Bildschirm darf auch zwischen zwei Bildschirmen eines anderen Rechners stehen, und mehrere Rechner dürfen eine Reihe bilden.
 - **Einrichtung per Code.** Beide Rechner finden sich im Netzwerk und zeigen denselben sechsstelligen Code. Adressen und Schlüssel musst du nicht abtippen.
 - **Verschlüsselt.** Danach nimmt Borderust nur noch gekoppelte Rechner an.
 - **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis, und ein Ring schließt sich um den Zeiger.
 - **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand oder eine Taste zum Halten ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
 - **Tastenkürzel.** Eine Kombination deiner Wahl wechselt ohne den Rand hin und zurück. Jeder Rechner kann eine eigene haben. Eine weitere hält die Maus auf ihrem Rechner fest, bis du sie noch einmal drückst.
-- **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein, dazu den Teil des Bildschirms, der hinführt. Auch Tasten lassen sich tauschen, zum Beispiel Alt und Meta.
+- **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein. Auf Wunsch wechselt die Maus nur dort, wo sich zwei Bildschirme berühren. Auch Tasten lassen sich tauschen, zum Beispiel Alt und Meta.
 - **Zeigt, wo die Maus ist.** Auf Wunsch werden die Bildschirme dunkler, die sie verlassen hat, bis sie zurückkommt oder jemand den Rechner direkt benutzt.
 - **Sperrt, weckt und hält wach.** Alle Rechner zusammen sperren, die anderen wach halten, solange du an einem arbeitest, und einen schlafenden über das Netzwerk aufwecken.
 - **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort. Nach dem Aufwachen verbinden sich die Rechner in wenigen Sekunden wieder.
@@ -64,7 +64,7 @@ Stand Dezember 2026.
     <td width="50%" valign="top"><img src="assets/side.png" alt="Seite wählen"><br><b>Seite wählen</b><br>Ein Klick sagt, wo der andere Bildschirm steht.</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="assets/away.png" alt="Mehrere Rechner"><br><b>Mehrere Rechner</b><br>Einer an jeder Seite, hier im hellen Design.</td>
+    <td width="50%" valign="top"><img src="assets/away.png" alt="Mehrere Rechner"><br><b>Mehrere Rechner</b><br>So viele du willst, hier im hellen Design.</td>
     <td width="50%" valign="top"><img src="assets/settings.png" alt="Einstellungen"><br><b>Einstellungen</b><br>Rand, Tastenkürzel, Zwischenablage, Design und mehr.</td>
   </tr>
 </table>
@@ -108,6 +108,7 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 
 ## Grenzen
 
+- Unter KDE verlässt die eigene Maus den Rechner nur an den Außenrändern, nicht zwischen zwei seiner eigenen Bildschirme. Eine Maus, die von einem anderen Rechner kommt, kann das auch dort.
 - Fenster mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
 - Andere Linux-Desktops als KDE sind nicht getestet.

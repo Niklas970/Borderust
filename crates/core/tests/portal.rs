@@ -12,7 +12,6 @@ use std::{
 use borderust_core::{
     config::Config,
     device::{self, Step, Watch},
-    protocol::Edge,
 };
 use tokio::{sync::mpsc::unbounded_channel, time::timeout};
 
@@ -35,10 +34,7 @@ fn the_desktop_answers_more_than_once() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let answered = runtime.block_on(async {
         for _ in 0..3 {
-            let watch = Watch {
-                edges: vec![Edge::Right],
-                ..Watch::new(&Config::default())
-            };
+            let watch = Watch::new(&Config::default());
             let (steps_in, mut steps) = unbounded_channel();
             let opening = device::open(watch, dir.path(), steps_in);
             let opened = timeout(Duration::from_secs(10), opening).await;

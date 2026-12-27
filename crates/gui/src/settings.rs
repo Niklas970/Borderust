@@ -265,6 +265,19 @@ fn switching(window: &Window) -> Element<'_, Message> {
                 change(settings, |s| s.corner = to)
             },
         ),
+        switch(
+            tr!("Nur an Berührungsstellen", "Only where screens touch"),
+            tr!(
+                "Sonst führt die ganze Seite eines Bildschirms hinüber.",
+                "Otherwise the whole side of a screen leads over."
+            ),
+            window.config.plan.touching,
+            |touching| {
+                let mut plan = window.config.plan.clone();
+                plan.touching = touching;
+                Message::Arrange(plan)
+            },
+        ),
         list(
             tr!("Taste für den Rand", "Key for the edge"),
             if cfg!(windows) {

@@ -42,13 +42,13 @@ As of December 2026.
 - **The keyboard follows.** It types where the mouse is.
 - **Shared clipboard.** Copied texts, pictures and files go along with the mouse, if you like only for some computers. What a password manager marks as secret stays where it is.
 - **Send files directly.** Choose files and they end up in the downloads folder of the other computer, without copy and paste.
-- **Up to four neighbours.** One on each side. Drag them in the window to where they stand.
+- **Arrange freely.** Drag every single screen in the window to where it stands, with Shift the whole computer. A screen can also stand between two screens of another computer, and several computers can stand in a row.
 - **Pairing by code.** Both computers find each other in the network and show the same six digits. There are no addresses or keys to type.
 - **Encrypted.** From then on Borderust accepts only paired computers.
 - **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches, and a ring closes around the pointer.
 - **No switching by accident.** Set a delay at the edge or a key to hold, lock the corners, or let fullscreen games keep the mouse (Windows).
 - **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own. One more keeps the mouse on its computer until you press it again.
-- **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer, and which part of which screen leads there. Keys can trade places, too, for example Alt and Meta.
+- **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer. If you like, the mouse switches only where two screens touch. Keys can trade places, too, for example Alt and Meta.
 - **Shows where the mouse is.** If you like, the screens it has left get darker, until it comes back or somebody uses that computer directly.
 - **Locks, wakes and keeps awake.** Lock all computers together, keep the others awake while you work on one, and wake a sleeping one over the network.
 - **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once. After waking up, the computers connect again within a few seconds.
@@ -64,7 +64,7 @@ As of December 2026.
     <td width="50%" valign="top"><img src="assets/side.png" alt="Choose the side"><br><b>Choose the side</b><br>One click says where the other screen stands.</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="assets/away.png" alt="Several computers"><br><b>Several computers</b><br>One on each side, here in the light look.</td>
+    <td width="50%" valign="top"><img src="assets/away.png" alt="Several computers"><br><b>Several computers</b><br>As many as you like, here in the light look.</td>
     <td width="50%" valign="top"><img src="assets/settings.png" alt="Settings"><br><b>Settings</b><br>Edge, shortcut, clipboard, look and more.</td>
   </tr>
 </table>
@@ -108,6 +108,7 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 
 ## Limits
 
+- On KDE, the computer's own mouse leaves at the outer edges only, not between two of its own screens. A mouse that comes from another computer can leave there.
 - Windows running as administrator and the Windows sign-in screen cannot be controlled.
 - Without a mouse attached, the pointer may be invisible on Windows.
 - Linux desktops other than KDE are untested.

@@ -1,11 +1,23 @@
 //! What this computer remembers between starts.
 
-use std::{fs, net::SocketAddrV4, path::Path};
+use std::{
+    fs,
+    net::SocketAddrV4,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::{identity::Fingerprint, keys::Combination, protocol::Edge, screen::Passage, tr};
+use crate::{
+    identity::Fingerprint,
+    keys::Combination,
+    plan::{Plan, Who},
+    protocol::Edge,
+    screen::{Passage, Rect},
+    tr,
+};
 
 const FILE: &str = "config.toml";
 
@@ -15,8 +27,8 @@ pub struct Peer {
     pub name: String,
     #[serde(with = "as_text")]
     pub fingerprint: Fingerprint,
-    /// The side of this computer's screen on which the peer's screen lies.
-    /// No two peers share a side.
+    /// Roughly the side on which the peer stands. [`Config::plan`] knows it
+    /// exactly, once the peer has told about its monitors.
     pub edge: Edge,
     /// Where the peer was last seen, in case the search finds nothing.
     pub address: SocketAddrV4,
@@ -25,7 +37,7 @@ pub struct Peer {
     pub mac: Option<[u8; 6]>,
     #[serde(default)]
     pub feel: Feel,
-    /// The way there, if it is not the whole edge.
+    /// The way there up to 0.2, until it is part of the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passage: Option<Passage>,
     /// Brings the mouse to this peer, and back again.
@@ -177,6 +189,7 @@ impl Default for Settings {
 pub struct Config {
     pub settings: Settings,
     pub peers: Vec<Peer>,
+    pub plan: Plan,
 }
 
 impl Config {
@@ -230,43 +243,107 @@ impl Config {
     }
 
     /// Adds a freshly paired computer. If its side is taken, it moves to a free
-    /// one. Only with all four taken it replaces the one that was there.
+    /// one, as long as there is one.
     pub fn add(&mut self, mut peer: Peer) {
         if let Some(known) = self.peer(peer.fingerprint) {
             peer.feel = known.feel;
             peer.shortcut.clone_from(&known.shortcut);
             peer.clipboard = known.clipboard;
         }
-        self.peers.retain(|p| p.fingerprint != peer.fingerprint);
-        if let Some(free) = self.free_edge(peer.edge) {
+        self.remove(peer.fingerprint);
+        let taken = |edge: &Edge| self.peers.iter().any(|p| p.edge == *edge);
+        let mut edges = [peer.edge].into_iter().chain(Edge::ALL);
+        if let Some(free) = edges.find(|edge| !taken(edge)) {
             peer.edge = free;
         }
-        self.peers.retain(|p| p.edge != peer.edge);
         self.peers.push(peer);
     }
 
-    fn free_edge(&self, wish: Edge) -> Option<Edge> {
-        let taken = |edge: Edge| self.peers.iter().any(|p| p.edge == edge);
-        [wish].into_iter().chain(Edge::ALL).find(|e| !taken(*e))
+    pub fn remove(&mut self, who: Fingerprint) {
+        self.peers.retain(|p| p.fingerprint != who);
+        self.plan.forget(Some(who));
     }
 
-    /// Moves a peer to another side. Whoever stands there takes its place.
-    pub fn arrange(&mut self, who: Fingerprint, edge: Edge) {
-        let Some(old) = self.peer(who).map(|p| p.edge) else {
+    /// Learns which monitors a computer has. A new one gets its place now.
+    pub fn see(&mut self, who: Who, monitors: &[Rect]) {
+        if self.plan.knows(who) {
+            self.plan.update(who, monitors);
+        } else if let Some(who) = who {
+            // It has to stand next to something.
+            if self.plan.knows(None) && !monitors.is_empty() {
+                self.settle_in(who, monitors);
+            }
+        } else {
+            self.plan.place(None, monitors, Edge::Right, None);
+        }
+        self.name_sides();
+    }
+
+    fn settle_in(&mut self, who: Fingerprint, monitors: &[Rect]) {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.fingerprint == who) else {
             return;
         };
+        let (edge, passage) = (peer.edge, peer.passage.take());
+        let monitor = passage.as_ref().map(|p| &p.monitor);
+        self.plan.place(Some(who), monitors, edge, monitor);
+        if let Some(passage) = passage {
+            if passage.start > 0.0 || passage.end < 1.0 {
+                self.plan.narrow(Some(who), edge, &passage);
+            }
+            // The other computer does not know about it.
+            self.plan.changed += 1;
+        }
+    }
+
+    /// The user has moved something on the desk.
+    pub fn arrange(&mut self, plan: Plan) {
+        // Meanwhile a monitor may have come or gone.
+        if !plan.has_same_screens(&self.plan) {
+            return;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_secs());
+        let changed = now.max(self.plan.changed + 1);
+        self.plan = plan;
+        self.plan.changed = changed;
+        self.name_sides();
+    }
+
+    /// Moves all monitors of a peer to one side of this computer.
+    pub fn move_to(&mut self, who: Fingerprint, edge: Edge) {
+        let monitors = self.plan.monitors(Some(who));
+        if monitors.is_empty() {
+            if let Some(peer) = self.peer_mut(who) {
+                peer.edge = edge;
+            }
+            return;
+        }
+        let mut plan = self.plan.clone();
+        plan.forget(Some(who));
+        plan.place(Some(who), &monitors, edge, None);
+        self.arrange(plan);
+    }
+
+    /// Another computer has moved something, or knows better.
+    pub fn follow(&mut self, plan: &Plan) {
+        if plan.changed <= self.plan.changed {
+            return;
+        }
+        let known: Vec<_> = self.peers.iter().map(|p| p.fingerprint).collect();
+        self.plan.merge(plan, |who| known.contains(&who));
+        self.name_sides();
+    }
+
+    fn name_sides(&mut self) {
+        let ways = self.plan.ways();
         for peer in &mut self.peers {
-            let new = if peer.fingerprint == who {
-                edge
-            } else if peer.edge == edge {
-                old
-            } else {
-                continue;
-            };
-            if peer.edge != new {
-                peer.edge = new;
-                // It belongs to the old edge.
-                peer.passage = None;
+            let who = Some(peer.fingerprint);
+            let mut own = ways.iter().filter(|w| w.from.is_none() && w.to == who);
+            // Stays the same as long as it is one of them.
+            if let Some(first) = own.clone().next()
+                && !own.any(|way| way.exit.edge == peer.edge)
+            {
+                peer.edge = first.exit.edge;
             }
         }
     }
@@ -291,11 +368,6 @@ impl Config {
     /// Whether copied things go to this peer and come from it.
     pub fn shares_clipboard(&self, who: Fingerprint) -> bool {
         self.settings.clipboard && self.peer(who).is_some_and(|p| p.clipboard)
-    }
-
-    pub fn passages(&self) -> Vec<(Edge, Passage)> {
-        let peers = self.peers.iter();
-        peers.filter_map(|p| Some((p.edge, p.passage?))).collect()
     }
 
     pub fn peer(&self, who: Fingerprint) -> Option<&Peer> {
@@ -361,7 +433,7 @@ mod as_text {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::Identity;
+    use crate::{identity::Identity, protocol::Desk};
 
     fn peer(name: &str, edge: Edge) -> Peer {
         Peer {
@@ -457,35 +529,81 @@ mod tests {
         assert!(Config::load(dir.path()).is_err());
     }
 
-    #[test]
-    fn every_side_has_room_for_one() {
-        let mut config = Config::default();
-        config.add(peer("a", Edge::Left));
-        config.add(peer("b", Edge::Left));
-        assert_eq!(sides(&config), [("a", Edge::Left), ("b", Edge::Right)]);
-        config.add(peer("c", Edge::Top));
-        config.add(peer("d", Edge::Bottom));
-        config.add(peer("e", Edge::Left));
-        assert!(config.peers.iter().all(|p| p.name != "a"));
+    const MONITOR: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
 
+    /// Everybody has told about the monitors.
+    fn seen(peers: Vec<Peer>) -> Config {
+        let mut config = Config::default();
+        for peer in peers {
+            config.add(peer);
+        }
+        config.see(None, &[MONITOR]);
+        for peer in config.peers.clone() {
+            config.see(Some(peer.fingerprint), &[MONITOR]);
+        }
+        config
+    }
+
+    #[test]
+    fn a_free_side_comes_first() {
+        let mut config = seen(vec![peer("a", Edge::Left), peer("b", Edge::Left)]);
+        assert_eq!(sides(&config), [("a", Edge::Left), ("b", Edge::Right)]);
+        for name in ["c", "d", "e"] {
+            config.add(peer(name, Edge::Left));
+        }
+        assert_eq!(config.peers.len(), 5);
         let again = Peer {
             edge: Edge::Top,
             ..config.peers[0].clone()
         };
-        let count = config.peers.len();
         config.add(again);
-        assert_eq!(config.peers.len(), count);
+        assert_eq!(config.peers.len(), 5);
+        // It gets a new place once it is there.
+        let who = Some(config.peers[4].fingerprint);
+        assert!(!config.plan.knows(who));
     }
 
     #[test]
-    fn moving_swaps_places() {
-        let mut config = Config::default();
-        config.add(peer("a", Edge::Left));
-        config.add(peer("b", Edge::Right));
-        let a = config.peers[0].fingerprint;
-        config.arrange(a, Edge::Right);
-        assert_eq!(sides(&config), [("a", Edge::Right), ("b", Edge::Left)]);
-        config.arrange(a, Edge::Top);
-        assert_eq!(sides(&config), [("a", Edge::Top), ("b", Edge::Left)]);
+    fn the_newest_plan_counts_everywhere() {
+        let (a, b) = (peer("a", Edge::Left), peer("b", Edge::Right));
+        let (who_a, who_b) = (a.fingerprint, b.fingerprint);
+        // `a` knows `b`, and the other way round.
+        let (mut at_a, mut at_b) = (seen(vec![b]), seen(vec![a]));
+        at_a.move_to(who_b, Edge::Top);
+        assert_eq!(at_a.peers[0].edge, Edge::Top);
+        let sent = |plan, peer, own| Desk::new(plan, peer, own).into_plan();
+        at_b.follow(&sent(&at_a.plan, who_b, who_a));
+        assert_eq!(at_b.peers[0].edge, Edge::Bottom);
+        assert_eq!(at_b.plan.changed, at_a.plan.changed);
+
+        // Even in the same second, and an old one changes nothing.
+        let old = sent(&at_a.plan, who_b, who_a);
+        at_b.move_to(who_a, Edge::Right);
+        at_b.follow(&old);
+        assert_eq!(at_b.peers[0].edge, Edge::Right);
+        at_a.follow(&sent(&at_b.plan, who_a, who_b));
+        assert_eq!(at_a.peers[0].edge, Edge::Left);
+    }
+
+    #[test]
+    fn the_old_passage_moves_into_the_plan() {
+        let passage = Passage {
+            start: 0.0,
+            end: 0.5,
+            monitor: MONITOR,
+        };
+        let mut old = peer("a", Edge::Left);
+        old.passage = Some(passage);
+        let config = seen(vec![old]);
+        assert_eq!(config.peers[0].passage, None);
+        assert!(config.plan.touching);
+        let ways = config.plan.ways();
+        let own = ways.iter().find(|w| w.from.is_none()).unwrap();
+        assert_eq!((own.exit.first, own.exit.last), (0, 539));
     }
 }

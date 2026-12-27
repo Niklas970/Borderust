@@ -5,7 +5,6 @@ use borderust_core::{
     config::{Feel, Peer, Shortcut, Swap},
     identity::Fingerprint,
     protocol::Edge,
-    screen::{Passage, Rect, Screen},
     session::Command,
     share::{Computer, LinkState, Transfer},
     tr,
@@ -205,10 +204,16 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
             move |on| Message::Send(Command::ShareClipboard(who, on)),
         ));
     }
-    body = body.push(way(window, peer));
-    if let Some(passage) = peer.passage {
-        body = body.push(part(who, peer.edge, passage));
-    }
+    body = body.push(settings::list(
+        tr!("Steht auf dieser Seite", "Stands on this side"),
+        tr!(
+            "Frei anordnen kannst du die Bildschirme oben.",
+            "You can drag the screens above to any place."
+        ),
+        sides(),
+        &peer.edge,
+        move |edge| Message::Send(Command::Side(who, edge)),
+    ));
     body.push(end).into()
 }
 
@@ -230,87 +235,12 @@ fn swaps() -> Vec<Choice<Swap>> {
     ]
 }
 
-/// Which monitor leads to the computer.
-fn way<'a>(window: &Window, peer: &Peer) -> Element<'a, Message> {
-    let who = peer.fingerprint;
-    let screen = Screen::new(window.monitors().to_vec());
-    let is_free = |m: &&Rect| screen.as_ref().is_ok_and(|s| s.is_free(peer.edge, m));
-    let all = Choice {
-        value: None,
-        label: tr!("Der ganze Rand", "The whole edge"),
-    };
-    let monitors = window.monitors();
-    let parts = monitors.iter().zip(1..).filter(|(m, _)| is_free(m));
-    let parts = parts.map(|(monitor, number)| Choice {
-        value: Some(*monitor),
-        label: if monitors.len() == 1 {
-            tr!("Ein Teil", "A part")
-        } else {
-            tr!("Bildschirm {number}", "Screen {number}")
-        },
-    });
-    settings::list(
-        tr!("Übergang", "Way over"),
-        tr!(
-            "Wo die Maus diesen Rechner verlässt.",
-            "Where the mouse leaves this computer."
-        ),
-        [all].into_iter().chain(parts).collect(),
-        &peer.passage.map(|p| p.monitor),
-        move |monitor| {
-            let passage = monitor.map(|monitor| Passage {
-                start: 0.0,
-                end: 1.0,
-                monitor,
-            });
-            Message::Send(Command::Passage(who, passage))
-        },
-    )
-}
-
-/// Where on this monitor the way begins and ends.
-fn part<'a>(who: Fingerprint, edge: Edge, passage: Passage) -> Element<'a, Message> {
-    /// A shorter way would be hard to hit.
-    const SHORTEST: f32 = 0.1;
-    const STEP: f32 = 0.05;
-    let (first, last) = match edge {
-        Edge::Left | Edge::Right => (tr!("Von oben", "From the top"), tr!("Bis", "To")),
-        Edge::Top | Edge::Bottom => (tr!("Von links", "From the left"), tr!("Bis", "To")),
-    };
-    let percent = |value: f32| format!("{:.0} %", value * 100.0);
-    let round = |value: f32| (value / STEP).round() * STEP;
-    let start = move |value: f32| Passage {
-        start: round(value).clamp(0.0, passage.end - SHORTEST),
-        ..passage
-    };
-    let end = move |value: f32| Passage {
-        end: round(value).clamp(passage.start + SHORTEST, 1.0),
-        ..passage
-    };
-    let save = move |passage| Message::Send(Command::Passage(who, Some(passage)));
-    let by = |up| if up { STEP } else { -STEP };
-    let slide = |now, change: Box<dyn Fn(f32) -> Passage>| {
-        slider(0.0..=1.0, now, move |value| {
-            Message::DraftPassage(who, change(value))
-        })
-        .step(STEP)
-        .on_release(Message::SavePassage(who))
-        .style(style::slide)
-    };
-    row![
-        settings::sliding(
-            first,
-            percent(passage.start),
-            slide(passage.start, Box::new(start)),
-            |up| save(start(passage.start + by(up))),
-        ),
-        settings::sliding(
-            last,
-            percent(passage.end),
-            slide(passage.end, Box::new(end)),
-            |up| save(end(passage.end + by(up))),
-        ),
+fn sides() -> Vec<Choice<Edge>> {
+    let choice = |value, label| Choice { value, label };
+    vec![
+        choice(Edge::Left, tr!("Links", "Left")),
+        choice(Edge::Right, tr!("Rechts", "Right")),
+        choice(Edge::Top, tr!("Oben", "Above")),
+        choice(Edge::Bottom, tr!("Unten", "Below")),
     ]
-    .spacing(24)
-    .into()
 }

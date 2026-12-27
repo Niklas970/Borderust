@@ -22,6 +22,7 @@ pub mod lock;
 pub mod meeting;
 pub mod notice;
 pub mod pairing;
+pub mod plan;
 pub mod protocol;
 pub mod ring;
 pub mod screen;
