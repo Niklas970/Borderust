@@ -2,11 +2,12 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ffi::c_void,
     mem::size_of,
     ptr::{null, null_mut},
     sync::{
         Arc, Mutex, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicPtr, Ordering},
         mpsc,
     },
     thread,
@@ -18,34 +19,43 @@ use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     time::{Instant, sleep_until},
 };
-use windows_sys::Win32::{
-    Foundation::{LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
-    Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
-    UI::{
-        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
-        Input::KeyboardAndMouse::*,
-        Shell::{
-            QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-            SHQueryUserNotificationState,
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
+        Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::KeyboardAndMouse::*,
+            Shell::{
+                QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+                SHQueryUserNotificationState,
+            },
+            WindowsAndMessaging::*,
         },
-        WindowsAndMessaging::*,
     },
+    w,
 };
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
 use crate::{
+    journal::{self, Station},
     keys::{self, Held},
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
     tr,
 };
 
+/// Large enough for the pointer to stay on it.
+const COVER_SIZE: i32 = 16;
+/// Tells the cover that the mouse may be back.
+const UNCOVER: u32 = WM_APP;
 const SCREEN_CHECK_MS: u32 = 2000;
 /// A pause longer than this means the mouse no longer pushes against the edge.
 const PUSH_PAUSE: Duration = Duration::from_millis(150);
 /// Windows inserts this left Ctrl before AltGr and does so again over there.
 const ALT_GR_CTRL: u32 = 0x21d;
+const TEST_MARK: usize = 0x7e57;
 
 /// Shared between the hook thread and the task that executes commands.
 struct Shared {
@@ -53,6 +63,8 @@ struct Shared {
     /// While set, the hooks hide every event from Windows.
     captured: AtomicBool,
     left_at: Mutex<POINT>,
+    /// See [`open_cover`].
+    cover: AtomicPtr<c_void>,
 }
 
 impl Shared {
@@ -66,6 +78,7 @@ impl Shared {
         if !self.captured.swap(false, Ordering::SeqCst) {
             return false;
         }
+        uncover(self.cover.load(Ordering::SeqCst));
         let point = match at {
             Some(point) => pixel(point),
             None => *self.left_at.lock().unwrap_or_else(PoisonError::into_inner),
@@ -111,6 +124,7 @@ pub fn open(watch: Watch) -> Result<Mouse> {
         watch: RwLock::new(watch),
         captured: AtomicBool::new(false),
         left_at: Mutex::default(),
+        cover: AtomicPtr::default(),
     });
     let (events_in, events) = unbounded_channel();
     let (commands, commands_out) = unbounded_channel();
@@ -146,6 +160,8 @@ pub fn open(watch: Watch) -> Result<Mouse> {
 }
 
 fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<u32>>) {
+    let cover = open_cover();
+    hook.shared.cover.store(cover, Ordering::SeqCst);
     // A few bytes for each time sharing starts, in return for simple callbacks.
     HOOK.with(|slot| *slot.borrow_mut() = Some(Box::leak(Box::new(hook))));
     // SAFETY: both callbacks have the signature Windows expects and live in
@@ -181,15 +197,105 @@ fn run_hooks(hook: Hook, ready: &mpsc::Sender<Result<u32>>) {
         if message.message == WM_TIMER {
             check_screen();
             forget_lost_keys();
+        } else {
+            // SAFETY: a message from Windows, unchanged.
+            unsafe { DispatchMessageW(&message) };
         }
     }
     remove(hooks);
+    // Otherwise it stays until the program ends.
+    // SAFETY: created by this thread and destroyed once.
+    unsafe { DestroyWindow(cover) };
 }
 
 fn remove(hooks: [HHOOK; 2]) {
     for hook in hooks.into_iter().filter(|hook| !hook.is_null()) {
         // SAFETY: the hook was installed by this thread and is removed once.
         unsafe { UnhookWindowsHookEx(hook) };
+    }
+}
+
+/// An invisible window that hides the pointer above it. If the program
+/// crashes, the window disappears and the pointer is back.
+fn open_cover() -> HWND {
+    let class = w!("BorderustCover");
+    // SAFETY: a window of this thread, which also handles its messages. The
+    // class and its name live as long as the program.
+    unsafe {
+        let program = GetModuleHandleW(null());
+        let looks = WNDCLASSW {
+            lpfnWndProc: Some(on_cover),
+            hInstance: program,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        // Fails from the second time on, because it is there already.
+        RegisterClassW(&looks);
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            class,
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            COVER_SIZE,
+            COVER_SIZE,
+            null_mut(),
+            null_mut(),
+            program,
+            null(),
+        );
+        // Windows ignores windows that cannot be seen at all.
+        SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
+        window
+    }
+}
+
+/// Only for the thread of the window.
+fn cover(window: HWND, at: POINT) {
+    // SAFETY: plain function call. Without a window, it does nothing.
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            at.x - COVER_SIZE / 2,
+            at.y - COVER_SIZE / 2,
+            COVER_SIZE,
+            COVER_SIZE,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+fn uncover(window: HWND) {
+    if !window.is_null() {
+        // SAFETY: plain function call. Fails harmlessly without the window.
+        unsafe { PostMessageW(window, UNCOVER, 0, 0) };
+    }
+}
+
+unsafe extern "system" fn on_cover(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: called by Windows with a window of this thread.
+    unsafe {
+        match message {
+            WM_SETCURSOR => {
+                SetCursor(null_mut());
+                1
+            }
+            // The mouse may have left again in the meantime.
+            UNCOVER => {
+                if !hook().is_some_and(|hook| hook.shared.captured.load(Ordering::SeqCst)) {
+                    ShowWindow(window, SW_HIDE);
+                }
+                0
+            }
+            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
     }
 }
 
@@ -233,8 +339,9 @@ unsafe extern "system" fn on_mouse(code: i32, kind: WPARAM, data: LPARAM) -> LRE
     {
         // SAFETY: for HC_ACTION, `data` points to this structure.
         let info = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
-        // Injected events come from a program, for example from ourselves.
-        if info.flags & LLMHF_INJECTED == 0 && hook.mouse(kind as u32, info) {
+        if !is_imitated(info.flags & LLMHF_INJECTED != 0, info.dwExtraInfo)
+            && hook.mouse(kind as u32, info)
+        {
             return 1;
         }
     }
@@ -248,12 +355,18 @@ unsafe extern "system" fn on_key(code: i32, kind: WPARAM, data: LPARAM) -> LRESU
     {
         // SAFETY: for HC_ACTION, `data` points to this structure.
         let info = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
-        if info.flags & LLKHF_INJECTED == 0 && hook.key(info) {
+        if !is_imitated(info.flags & LLKHF_INJECTED != 0, info.dwExtraInfo) && hook.key(info) {
             return 1;
         }
     }
     // SAFETY: passes the unchanged arguments on, as required.
     unsafe { CallNextHookEx(null_mut(), code, kind, data) }
+}
+
+/// Injected events come from a program, for example from ourselves. The tests
+/// mark theirs, because nobody touches a real mouse there.
+fn is_imitated(injected: bool, mark: usize) -> bool {
+    injected && !(cfg!(test) && mark == TEST_MARK)
 }
 
 fn is_fullscreen() -> bool {
@@ -292,8 +405,9 @@ impl Hook {
                 let _ = self.events.send(CaptureEvent::Stopped);
                 return true;
             }
-            if self.held.borrow().is_switch(key, watch.switch_key) {
-                self.switch(&watch);
+            let shortcut = watch.shortcut(&self.held.borrow(), key);
+            if let Some(edge) = shortcut {
+                self.switch(&watch, edge);
                 return true;
             }
         }
@@ -316,15 +430,21 @@ impl Hook {
         true
     }
 
-    /// Brings the mouse to the peer visited last, or back.
-    fn switch(&self, watch: &Watch) {
+    /// Brings the mouse to the peer at `edge` or to the one visited last. If it
+    /// is already there, brings it back.
+    fn switch(&self, watch: &Watch, edge: Option<Edge>) {
         if self.shared.release(None) {
             let _ = self.events.send(CaptureEvent::Stopped);
-            return;
+            if edge.is_none() || edge == self.last_edge.get() {
+                return;
+            }
         }
-        let last = self.last_edge.get().filter(|e| watch.edges.contains(e));
+        let last = edge
+            .or(self.last_edge.get())
+            .filter(|e| watch.edges.contains(e));
         if let (Some(edge), Some(at)) = (last.or(watch.edges.first().copied()), cursor()) {
-            let position = self.screen.borrow().position(edge, point(at));
+            let screen = self.screen.borrow().with_passages(&watch.passages);
+            let position = screen.position(edge, point(at));
             self.capture(edge, position, at);
         }
     }
@@ -375,7 +495,7 @@ impl Hook {
         };
         let watch = self.shared.watch();
         let crossing = {
-            let screen = self.screen.borrow();
+            let screen = self.screen.borrow().with_passages(&watch.passages);
             let at = |edge| screen.crossing(point(from), point(to), edge, 0.0);
             watch
                 .edges
@@ -386,6 +506,9 @@ impl Hook {
         let Some((edge, position)) = crossing else {
             return false;
         };
+        if !self.held.borrow().has(watch.hold_key) {
+            return false;
+        }
         if !self.pushed_long_enough(edge, watch.delay) || (watch.fullscreen_lock && is_fullscreen())
         {
             return false;
@@ -414,6 +537,7 @@ impl Hook {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = from;
         self.shared.captured.store(true, Ordering::SeqCst);
+        cover(self.shared.cover.load(Ordering::SeqCst), center);
         // At the edge, Windows could cut off movements towards the outside.
         // SAFETY: plain function call without pointers.
         unsafe { SetCursorPos(center.x, center.y) };
@@ -510,12 +634,19 @@ async fn execute_commands(shared: &Shared, mut commands: UnboundedReceiver<Devic
             DeviceCommand::Scroll { x, y } => scroll(x, y),
             DeviceCommand::Key { key, pressed } => {
                 repeat.update(key, pressed);
-                send_key(key, pressed)
+                let sent = send_key(key, pressed);
+                let station = if sent {
+                    Station::Imitated
+                } else {
+                    Station::Refused
+                };
+                journal::count_key(station, pressed);
+                sent
             }
         };
         // Happens on the lock screen, among others. Once is enough.
         if !sent && !failed {
-            eprintln!("Windows is blocking the control right now");
+            journal::note("Windows is blocking the control right now");
         }
         failed = !sent;
     }
@@ -665,7 +796,7 @@ fn scroll(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Settings;
+    use crate::config::Config;
 
     #[test]
     fn every_pixel_is_reachable() {
@@ -680,14 +811,151 @@ mod tests {
     /// Moves the real pointer, so it only runs on request.
     #[tokio::test]
     #[ignore = "moves the real mouse"]
-    async fn the_real_pointer_follows() {
-        let mouse = open(Watch::new(vec![], &Settings::default())).unwrap();
+    async fn the_real_pointer_follows_and_hides() {
+        let mouse = open(Watch::new(&Config::default())).unwrap();
         for position in [0.2, 0.8] {
             let target = mouse.screen.entry(Edge::Right, position);
             mouse.commands.send(DeviceCommand::MoveTo(target)).unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             let (seen, wanted) = (cursor().unwrap(), pixel(target));
             assert_eq!((seen.x, seen.y), (wanted.x, wanted.y));
+        }
+
+        let is_visible = || {
+            let mut message = MSG::default();
+            for _ in 0..20 {
+                // SAFETY: both structures are valid for writing.
+                unsafe {
+                    while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&message);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let mut info = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: `info` is valid and knows its size.
+            assert!(unsafe { GetCursorInfo(&mut info) } != 0);
+            !info.hCursor.is_null()
+        };
+        let window = open_cover();
+        assert!(!window.is_null());
+        assert!(is_visible());
+        cover(window, cursor().unwrap());
+        assert!(!is_visible(), "the pointer is still there");
+        uncover(window);
+        assert!(is_visible(), "the pointer stays hidden");
+    }
+
+    /// What a real mouse or keyboard would do.
+    fn touch(input: INPUT_0, kind: INPUT_TYPE) {
+        let input = INPUT {
+            r#type: kind,
+            Anonymous: input,
+        };
+        // SAFETY: passes exactly one valid structure and its size.
+        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        assert_eq!(sent, 1);
+    }
+
+    fn push(dx: i32) {
+        let mi = MOUSEINPUT {
+            dx,
+            dwFlags: MOUSEEVENTF_MOVE,
+            dwExtraInfo: TEST_MARK,
+            ..Default::default()
+        };
+        touch(INPUT_0 { mi }, INPUT_MOUSE);
+    }
+
+    fn strike(key: Key, pressed: bool) {
+        let (scan, _) = keys::to_scan_code(key).unwrap();
+        let up = if pressed { 0 } else { KEYEVENTF_KEYUP };
+        let ki = KEYBDINPUT {
+            wScan: scan,
+            dwFlags: KEYEVENTF_SCANCODE | up,
+            dwExtraInfo: TEST_MARK,
+            ..Default::default()
+        };
+        touch(INPUT_0 { ki }, INPUT_KEYBOARD);
+    }
+
+    async fn pause(milliseconds: u64) {
+        tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the real mouse and keyboard"]
+    async fn the_real_keyboard_goes_along() {
+        let watch = Watch {
+            edges: vec![Edge::Right],
+            fullscreen_lock: false,
+            ..Watch::new(&Config::default())
+        };
+        let mut mouse = open(watch).unwrap();
+        let start = pixel(mouse.screen.entry(Edge::Right, 0.5));
+        // SAFETY: plain function call without pointers.
+        unsafe { SetCursorPos(start.x, start.y) };
+        for _ in 0..5 {
+            push(20);
+            pause(20).await;
+        }
+        let (a, b, c) = (Key(30), Key(48), Key(46));
+        let typed = [
+            (a, true),
+            (a, false),
+            (b, true),
+            (c, true),
+            (b, false),
+            (c, false),
+            (a, true),
+            (a, false),
+        ];
+        for (key, pressed) in typed {
+            strike(key, pressed);
+            // The keyboard repeats what is held.
+            if pressed {
+                pause(50).await;
+                strike(key, true);
+            }
+            push(1);
+            pause(50).await;
+        }
+        let mut heard = vec![];
+        while let Ok(event) = mouse.events.try_recv() {
+            if let CaptureEvent::Key { key, pressed } = event {
+                heard.push((key, pressed));
+            }
+        }
+        assert!(
+            mouse
+                .commands
+                .send(DeviceCommand::Release { at: None })
+                .is_ok()
+        );
+        assert_eq!(heard.len(), typed.len(), "keys got lost or came twice");
+        assert_eq!(heard, typed);
+
+        // The other direction: the peer types here.
+        let is_down = |key| {
+            let (scan, _) = keys::to_scan_code(key).unwrap();
+            // SAFETY: plain function calls without pointers.
+            unsafe { GetAsyncKeyState(MapVirtualKeyW(scan.into(), MAPVK_VSC_TO_VK_EX) as i32) < 0 }
+        };
+        for key in [a, b, a] {
+            for pressed in [true, false] {
+                mouse
+                    .commands
+                    .send(DeviceCommand::Key { key, pressed })
+                    .unwrap();
+                pause(100).await;
+                assert_eq!(is_down(key), pressed);
+            }
+            // Long enough for a repetition.
+            pause(1100).await;
+            assert!(!is_down(key), "the key is held on");
         }
     }
 }

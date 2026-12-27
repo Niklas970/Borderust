@@ -22,11 +22,15 @@ use tokio::{
 };
 
 use crate::{
+    awake,
     clipboard::Clipboard,
-    config::{Config, Peer, Settings},
+    config::{Config, Feel, Peer, Settings},
     device::{self, Mouse, Step, Watch},
+    dim,
     discovery::Discovery,
     identity::{Fingerprint, Identity},
+    journal,
+    keys::Combination,
     lang,
     link::Port,
     lock,
@@ -34,8 +38,9 @@ use crate::{
     notice,
     pairing::{self, Ask},
     protocol::Edge,
+    screen::Passage,
     selftest::{self, Check, Facts},
-    share::{self, Event, Overview, Tools},
+    share::{self, Event, Order, Overview, Tools},
     tls::Trust,
     tr, wake,
 };
@@ -76,6 +81,8 @@ pub enum Status {
     Sharing(Overview),
     Paused,
     Failed(String),
+    /// Another computer asks this one to update.
+    UpdateWanted,
     /// The answer to [`Command::Check`].
     Checked(Vec<Check>),
 }
@@ -94,8 +101,18 @@ pub enum Command {
     Settings(Settings),
     /// Moves a peer to another side.
     Arrange(Fingerprint, Edge),
+    /// How the own mouse behaves on a peer.
+    Feel(Fingerprint, Feel),
+    /// The part of the edge that leads to a peer. Nothing for all of it.
+    Passage(Fingerprint, Option<Passage>),
+    /// The keys that bring the mouse to a peer, or to the one visited last.
+    Shortcut(Option<Fingerprint>, Option<Combination>),
     Remove(Fingerprint),
     Wake(Fingerprint),
+    /// This computer is updating, the others should follow.
+    UpdateOthers,
+    /// Ends the transfer of files from or to a peer.
+    CancelTransfer(Fingerprint),
     /// Looks for problems.
     Check,
     Quit,
@@ -187,7 +204,24 @@ async fn run(
                     Some(Command::Arrange(who, edge)) => {
                         store.change(|config| config.arrange(who, edge));
                     }
+                    Some(Command::Feel(who, feel)) => store.change(|config| {
+                        if let Some(peer) = config.peer_mut(who) {
+                            peer.feel = feel;
+                        }
+                    }),
+                    Some(Command::Passage(who, passage)) => store.change(|config| {
+                        if let Some(peer) = config.peer_mut(who) {
+                            peer.passage = passage;
+                        }
+                    }),
+                    Some(Command::Shortcut(who, keys)) => {
+                        store.change(|config| config.set_shortcut(who, keys));
+                    }
                     Some(Command::Wake(who)) => store.wake(who),
+                    Some(Command::UpdateOthers) => store.order(Order::UpdateOthers),
+                    Some(Command::CancelTransfer(who)) => {
+                        store.order(Order::CancelTransfer(who));
+                    }
                     Some(Command::Check) => store.check(port),
                     Some(Command::Remove(who)) => {
                         store.change(|config| config.peers.retain(|p| p.fingerprint != who));
@@ -216,7 +250,7 @@ struct Store<'a> {
 
 /// The running job, as far as others need it.
 struct Running {
-    configs: UnboundedSender<Config>,
+    orders: UnboundedSender<Order>,
     everyone: Everyone,
     clipboard: bool,
 }
@@ -239,11 +273,22 @@ impl Store<'_> {
             return;
         }
         if let Err(error) = config.save(self.dir) {
-            eprintln!("{error:#}");
+            journal::note(format!("{error:#}"));
         }
         self.report(Status::Config(config.clone()));
+        self.order(Order::Configure(config));
+    }
+
+    fn notice(&self, text: String) {
+        if self.config.borrow().settings.notice {
+            notice::show(text);
+        }
+    }
+
+    /// Nobody hears it while nothing is shared.
+    fn order(&self, order: Order) {
         if let Some(sharing) = &*self.sharing.borrow() {
-            let _ = sharing.configs.send(config);
+            let _ = sharing.orders.send(order);
         }
     }
 
@@ -255,7 +300,7 @@ impl Store<'_> {
         if let Some(mac) = peer.mac
             && let Err(error) = wake::wake(mac, *peer.address.ip())
         {
-            eprintln!("{error:#}");
+            journal::note(format!("{error:#}"));
         }
     }
 
@@ -281,13 +326,16 @@ impl Store<'_> {
         match event {
             Event::Overview(overview) => {
                 let last = self.overview.replace(Some(overview.clone()));
-                if self.config.borrow().settings.notice
-                    && let Some(text) = last.and_then(|last| overview.notice(&last))
-                {
-                    notice::show(text);
+                if let Some(text) = last.and_then(|last| overview.notice(&last)) {
+                    self.notice(text);
                 }
                 self.report(Status::Sharing(overview));
             }
+            Event::Update => self.report(Status::UpdateWanted),
+            Event::FilesArrived => {
+                self.notice(tr!("Kopierte Dateien sind da", "The copied files are here"))
+            }
+            Event::NotSent(reason) => self.notice(reason),
             Event::Arrange(who, edge) => self.change(|config| config.arrange(who, edge)),
             Event::Seen(who, address) => self.change(|config| {
                 if let Some(peer) = config.peer_mut(who) {
@@ -317,6 +365,7 @@ impl Job<'_> {
             }
         };
         if let Err(error) = result {
+            journal::note(format!("{error:#}"));
             self.store.report(Status::Failed(format!("{error:#}")));
         }
     }
@@ -390,6 +439,7 @@ impl Job<'_> {
             tokio::select! {
                 mouse = &mut opening => return mouse,
                 Some(next) = steps.recv() => {
+                    journal::note(format!("asking the desktop: {next:?}"));
                     (step, slow, slow_at) = (next, false, Instant::now() + SLOW);
                 }
                 () = sleep_until(slow_at), if !slow => slow = true,
@@ -399,32 +449,36 @@ impl Job<'_> {
 
     async fn share(&self, port: &Port, identity: &Identity, peers: &[Peer]) -> Result<()> {
         let config = self.store.config();
-        let edges = config.peers.iter().map(|p| p.edge).collect();
-        let watch = Watch::new(edges, &config.settings);
+        let watch = Watch::new(&config);
         let mouse = tokio::select! {
             mouse = self.open_mouse(watch) => mouse?,
             () = self.stop.notified() => return Ok(()),
         };
-        let clipboard = Clipboard::open().inspect_err(|error| eprintln!("{error:#}"));
+        let clipboard = Clipboard::open().inspect_err(|error| journal::note(format!("{error:#}")));
+        let (dim, used) = dim::start();
         let tools = Tools {
+            dim,
+            used,
             clipboard: clipboard.ok(),
             locked: lock::watch(),
+            active: awake::active(),
+            keep_awake: awake::keeper(),
             folder: self.folders.received.clone(),
         };
-        let (configs_in, configs) = unbounded_channel();
+        let (orders_in, orders) = unbounded_channel();
         // The settings may have changed while the desktop was asking.
         let config = self.store.config();
 
         let (_discovery, everyone) = discover(identity, port, false);
         self.store.sharing.replace(Some(Running {
-            configs: configs_in,
+            orders: orders_in,
             everyone: everyone.clone(),
             clipboard: tools.clipboard.is_some(),
         }));
         let (links_in, links) = mpsc::channel(4);
         let own = identity.fingerprint();
         let watcher = |event| self.store.heard(event);
-        let mut sharing = Box::pin(share::run(mouse, tools, config, links, configs, watcher));
+        let mut sharing = Box::pin(share::run(mouse, tools, config, links, orders, watcher));
         // Ends the links with it, so sharing can put everything back in place.
         let connecting = async {
             tokio::select! {
@@ -446,7 +500,7 @@ fn discover(identity: &Identity, port: &Port, pairing: bool) -> (Option<Discover
     let started = port
         .number()
         .and_then(|number| Discovery::start(identity.fingerprint(), number, pairing))
-        .inspect_err(|error| eprintln!("{error:#}"));
+        .inspect_err(|error| journal::note(format!("{error:#}")));
     match started {
         Ok(discovery) => {
             let everyone = discovery.found.clone();

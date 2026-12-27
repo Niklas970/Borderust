@@ -7,40 +7,62 @@ use std::{
 };
 
 use borderust_core::{
-    autostart,
-    config::{Config, Settings},
+    VERSION, autostart,
+    config::{Config, Feel, Settings},
     device::Step,
     engine::Place,
     identity::Fingerprint,
+    journal,
     protocol::Edge,
+    screen::{Passage, Rect},
     selftest::{Check, Outcome},
     session::{Command, DEFAULT_PORT, Status},
     share::{Computer, LinkState, Overview},
     tr,
-    update::{self, Next, Update},
+    update::{self, Next, Update, newer},
 };
 use iced::{
-    Alignment, Element, Font, Length, Task,
-    widget::{Column, button, column, container, image, row, scrollable, space, text, text_input},
+    Alignment, Element, Font, Length, Task, Theme,
+    keyboard::{self, Key, key::Named},
+    widget::{
+        Column, button, column, container, image, operation, row, scrollable, space, text,
+        text_input,
+    },
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    computer,
     desk::Desk,
-    frame, settings,
+    focus, frame,
+    keys::{self, Recorded},
+    settings::{self, Area},
+    shell::State,
     style::{self, BOLD},
 };
 
 pub struct Window {
     status: Status,
     page: Page,
+    pub area: Area,
     pub config: Config,
     pub autostart: bool,
     pub updates: Updates,
+    /// Another computer is updating and asked this one to follow.
+    follow: bool,
+    /// The newest version seen on another computer.
+    seen: Option<String>,
     /// The answers of the last self-test. Nothing while it runs.
     checks: Option<Vec<Check>>,
+    /// The report about them is in the clipboard.
+    copied: bool,
     /// Asks once more before it is removed.
-    removing: Option<Fingerprint>,
+    pub removing: Option<Fingerprint>,
+    /// The computer whose settings are shown.
+    pub open: Option<Fingerprint>,
+    /// The shortcut that gets the next keys. The inner one is missing for the
+    /// computer visited last.
+    pub recording: Option<Option<Fingerprint>>,
     /// An address typed by hand, in case the search finds nothing.
     address: String,
     bad_address: bool,
@@ -73,12 +95,23 @@ pub enum Message {
     Status(Status),
     Send(Command),
     Page(Page),
+    /// Of the settings.
+    Area(Area),
     /// Shows a value while it is still changing.
     Draft(Settings),
     /// Keeps what is shown.
     Save,
+    /// The same for the mouse on one computer.
+    DraftFeel(Fingerprint, Feel),
+    SaveFeel(Fingerprint),
+    DraftPassage(Fingerprint, Passage),
+    SavePassage(Fingerprint),
+    Open(Option<Fingerprint>),
+    Record(Option<Option<Fingerprint>>),
+    Key(keyboard::Event),
     Autostart(bool),
     Removing(Option<Fingerprint>),
+    CopyReport,
     Address(String),
     Connect,
     LookForUpdate,
@@ -97,11 +130,17 @@ impl Window {
                 slow: false,
             },
             page: Page::Main,
+            area: Area::Switching,
             config: Config::default(),
             autostart: autostart::enabled(),
             updates: Updates::Unknown,
+            follow: false,
+            seen: None,
             checks: None,
+            copied: false,
             removing: None,
+            open: None,
+            recording: None,
             address: String::new(),
             bad_address: false,
             commands,
@@ -118,25 +157,84 @@ impl Window {
                 self.config = config;
             }
             Message::Status(Status::Checked(checks)) => self.checks = Some(checks),
-            Message::Status(status) => self.status = status,
+            Message::Status(Status::UpdateWanted) => {
+                if let Updates::Found(update) = &self.updates {
+                    return self.install(update.clone());
+                }
+                self.follow = !matches!(self.updates, Updates::Loading(_));
+                return self.look_for_update(true);
+            }
+            Message::Status(status) => {
+                self.status = status;
+                return self.look_after_others();
+            }
             Message::Send(command) => {
                 self.removing = None;
                 self.send(command);
             }
             Message::Page(page) => {
                 self.page = page;
+                self.recording = None;
                 if page == Page::Check {
                     self.checks = None;
+                    self.copied = false;
                     self.send(Command::Check);
                 }
             }
+            Message::Area(area) => {
+                self.area = area;
+                self.recording = None;
+            }
             Message::Draft(settings) => self.config.settings = settings,
             Message::Save => self.send(Command::Settings(self.config.settings.clone())),
+            Message::DraftFeel(who, feel) => {
+                if let Some(peer) = self.config.peer_mut(who) {
+                    peer.feel = feel;
+                }
+            }
+            Message::SaveFeel(who) => {
+                if let Some(peer) = self.config.peer(who) {
+                    self.send(Command::Feel(who, peer.feel));
+                }
+            }
+            Message::DraftPassage(who, passage) => {
+                if let Some(peer) = self.config.peer_mut(who) {
+                    peer.passage = Some(passage);
+                }
+            }
+            Message::SavePassage(who) => {
+                if let Some(peer) = self.config.peer(who) {
+                    self.send(Command::Passage(who, peer.passage));
+                }
+            }
+            Message::Record(shortcut) => self.recording = shortcut,
+            Message::Key(event) if self.recording.is_none() => {
+                return self.operated(&event);
+            }
+            Message::Key(event) => match (self.recording, keys::record(&event)) {
+                (Some(_), Recorded::Cancelled) => self.recording = None,
+                (Some(who), Recorded::Keys(keys)) => {
+                    self.recording = None;
+                    self.send(Command::Shortcut(who, Some(keys)));
+                }
+                _ => {}
+            },
+            Message::Open(who) => {
+                self.recording = None;
+                self.open = who;
+                self.removing = None;
+            }
             Message::Autostart(on) => {
                 if let Err(error) = autostart::set(on) {
-                    eprintln!("{error:#}");
+                    journal::note(format!("{error:#}"));
                 }
                 self.autostart = autostart::enabled();
+            }
+            Message::CopyReport => {
+                self.copied = true;
+                let checks = self.checks.as_deref().unwrap_or_default();
+                let report = journal::report(VERSION, &self.config.settings, checks);
+                return iced::clipboard::write(report);
             }
             Message::Removing(who) => self.removing = who,
             Message::Address(address) => {
@@ -151,6 +249,10 @@ impl Window {
             },
             Message::LookForUpdate => return self.look_for_update(false),
             Message::Checked(quietly, answer) => {
+                let follow = std::mem::take(&mut self.follow);
+                if let (true, Ok(Some(update))) = (follow, &answer) {
+                    return self.install(update.clone());
+                }
                 self.updates = match answer {
                     Ok(Some(update)) => Updates::Found(update),
                     Ok(None) => Updates::None,
@@ -159,12 +261,8 @@ impl Window {
                 }
             }
             Message::Install(update) => {
-                self.updates = Updates::Loading(update.clone());
-                let folder = self.downloads.clone();
-                let work = async move { update::prepare(&update, &folder) };
-                return Task::perform(work, |next| {
-                    Message::Prepared(next.map_err(|error| format!("{error:#}")))
-                });
+                self.send(Command::UpdateOthers);
+                return self.install(update);
             }
             Message::Prepared(Err(error)) => self.updates = Updates::Failed(error),
             // The program takes care of these.
@@ -173,10 +271,59 @@ impl Window {
         Task::none()
     }
 
+    fn install(&mut self, update: Update) -> Task<Message> {
+        self.updates = Updates::Loading(update.clone());
+        let folder = self.downloads.clone();
+        let work = async move { update::prepare(&update, &folder) };
+        Task::perform(work, |next| {
+            Message::Prepared(next.map_err(|error| format!("{error:#}")))
+        })
+    }
+
+    /// A newer version on another computer means there is one for this
+    /// computer, too. Looks once for each version.
+    fn look_after_others(&mut self) -> Task<Message> {
+        let Status::Sharing(overview) = &self.status else {
+            return Task::none();
+        };
+        let known = self.seen.as_deref().unwrap_or(VERSION);
+        let versions = overview.computers.iter().filter_map(|c| c.version.clone());
+        let Some(version) = versions.into_iter().find(|v| newer(v, known)) else {
+            return Task::none();
+        };
+        self.seen = Some(version);
+        self.look_for_update(true)
+    }
+
+    /// Keys that nothing in the window has taken.
+    fn operated(&mut self, event: &keyboard::Event) -> Task<Message> {
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return Task::none();
+        };
+        match key {
+            Key::Named(Named::Tab) if modifiers.shift() => operation::focus_previous(),
+            Key::Named(Named::Tab) => operation::focus_next(),
+            Key::Named(Named::Escape) if self.page != Page::Main => {
+                let back = self.back();
+                self.update(Message::Page(back))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn back(&self) -> Page {
+        match self.page {
+            Page::Main | Page::Settings => Page::Main,
+            Page::Check => Page::Settings,
+        }
+    }
+
     /// A window that opens again starts from the beginning.
     pub fn go_home(&mut self) {
         self.page = Page::Main;
         self.removing = None;
+        self.open = None;
+        self.recording = None;
     }
 
     /// Failures of a check nobody asked for are not worth a word.
@@ -190,10 +337,44 @@ impl Window {
         }
         self.updates = Updates::Checking;
         let test_versions = self.config.settings.test_versions;
-        let work = async move { update::check(crate::VERSION, test_versions) };
+        let work = async move { update::check(VERSION, test_versions) };
         Task::perform(work, move |answer| {
             Message::Checked(quietly, answer.map_err(|error| format!("{error:#}")))
         })
+    }
+
+    /// Of this computer.
+    pub fn monitors(&self) -> &[Rect] {
+        match &self.status {
+            Status::Sharing(overview) => &overview.monitors,
+            _ => &[],
+        }
+    }
+
+    /// For the tray.
+    pub fn state(&self) -> State {
+        let connected = |o: &Overview| o.computers.iter().any(|c| c.state == LinkState::Linked);
+        let (title, connected) = match &self.status {
+            Status::Sharing(overview) => (headline(overview).0, connected(overview)),
+            Status::Paused => (tr!("Pausiert", "Paused"), false),
+            Status::Failed(_) => (tr!("Das hat nicht geklappt", "That did not work"), false),
+            Status::Preparing { .. } => (tr!("Einen Moment …", "One moment …"), false),
+            _ => (tr!("Nicht gekoppelt", "Not paired"), false),
+        };
+        State {
+            title,
+            connected,
+            paused: self.status == Status::Paused,
+            can_pause: matches!(self.status, Status::Sharing(_) | Status::Paused),
+        }
+    }
+
+    pub fn pause_or_resume(&self) {
+        match self.status {
+            Status::Sharing(_) => self.send(Command::Pause),
+            Status::Paused => self.send(Command::Start),
+            _ => {}
+        }
     }
 
     fn send(&self, command: Command) {
@@ -204,10 +385,10 @@ impl Window {
     pub fn view(&self) -> Element<'_, Message> {
         let (label, target) = match self.page {
             Page::Main => (tr!("Einstellungen", "Settings"), Page::Settings),
-            Page::Settings => (tr!("Fertig", "Done"), Page::Main),
-            Page::Check => (tr!("Zurück", "Back"), Page::Settings),
+            Page::Settings => (tr!("Fertig", "Done"), self.back()),
+            Page::Check => (tr!("Zurück", "Back"), self.back()),
         };
-        let choice = small_button(label, Message::Page(target)).into();
+        let choice = small_button(label, Message::Page(target));
         let bar = frame::title_bar(&self.logo, choice, self.maximized);
         let content = match self.page {
             Page::Main => self.content(),
@@ -254,7 +435,7 @@ impl Window {
                 ],
             ),
             // Kept elsewhere.
-            Status::Config(_) | Status::Checked(_) => space().into(),
+            Status::Config(_) | Status::Checked(_) | Status::UpdateWanted => space().into(),
         }
     }
 
@@ -269,8 +450,9 @@ impl Window {
             .size(14);
         let connect = button(text(tr!("Verbinden", "Connect")).size(14).font(BOLD))
             .style(style::secondary)
-            .padding([9, 14])
-            .on_press_maybe((!self.address.trim().is_empty()).then_some(Message::Connect));
+            .padding([9, 14]);
+        let typed = !self.address.trim().is_empty();
+        let connect = focus::press(connect, typed.then_some(Message::Connect));
         let hint = if self.bad_address {
             text(tr!(
                 "Das ist keine gültige Adresse.",
@@ -320,78 +502,33 @@ impl Window {
         if let Updates::Found(update) = &self.updates {
             rows = rows.push(settings::offer(update));
         }
-        for computer in &overview.computers {
-            rows = rows.push(self.computer(computer));
+        // The open one gets the room of the others.
+        let open = |c: &&Computer| Some(c.fingerprint) == self.open;
+        let alone = overview.computers.iter().find(open);
+        let shown = alone.map_or(&overview.computers[..], std::slice::from_ref);
+        for computer in shown {
+            rows = rows.push(computer::view(self, computer));
         }
-        column![
-            page(title, hint, vec![]),
-            Desk { overview }.view(),
-            text(tr!(
-                "Zieh einen Rechner auf die Seite, auf der er steht.",
-                "Drag a computer to the side on which it stands."
-            ))
-            .size(12)
-            .color(style::colors().muted)
-            .width(Length::Fill)
-            .center(),
-            rows,
-            buttons(vec![
+        let desk = Desk {
+            overview,
+            config: &self.config,
+        };
+        let page = column![page(title, hint, vec![]), desk.view()].spacing(14);
+        // The settings of one computer need the room.
+        if alone.is_some() {
+            return page.push(rows).into();
+        }
+        let tip = text(tr!(
+            "Zieh einen Rechner auf die Seite, auf der er steht.",
+            "Drag a computer to the side on which it stands."
+        ));
+        let tip = tip.size(12).color(style::colors().muted);
+        page.push(tip.width(Length::Fill).center())
+            .push(rows)
+            .push(buttons(vec![
                 side_button(tr!("Pausieren", "Pause"), Command::Pause),
                 side_button(tr!("Rechner hinzufügen", "Add computer"), PAIR),
-            ]),
-        ]
-        .spacing(14)
-        .into()
-    }
-
-    /// Its state and what can be done with it.
-    fn computer<'a>(&self, computer: &'a Computer) -> Element<'a, Message> {
-        let c = style::colors();
-        let who = computer.fingerprint;
-        let (color, state) = match (computer.state, computer.latency) {
-            (LinkState::Linked, Some(latency)) => {
-                let ms = latency.as_secs_f32() * 1000.0;
-                (
-                    c.signal,
-                    tr!("Verbunden, {ms:.1} ms", "Connected, {ms:.1} ms"),
-                )
-            }
-            (LinkState::Linked, None) => (c.signal, tr!("Verbunden", "Connected")),
-            (LinkState::Waiting, _) => (c.muted, tr!("Nicht verbunden", "Not connected")),
-            (LinkState::Outdated, _) => (c.danger, tr!("Andere Version", "Another version")),
-        };
-        let mut line = row![
-            text("●").size(12).color(color),
-            text(&computer.name).size(14).font(BOLD),
-            text(state).size(12).color(c.muted),
-            space::horizontal(),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if self.removing == Some(who) {
-            line = line
-                .push(small_button(
-                    tr!("Behalten", "Keep"),
-                    Message::Removing(None),
-                ))
-                .push(
-                    small_button(
-                        tr!("Wirklich entfernen", "Really remove"),
-                        Message::Send(Command::Remove(who)),
-                    )
-                    .style(style::danger),
-                );
-        } else {
-            if computer.can_wake && computer.state == LinkState::Waiting {
-                let command = Message::Send(Command::Wake(who));
-                line = line.push(small_button(tr!("Aufwecken", "Wake up"), command));
-            }
-            let remove = Message::Removing(Some(who));
-            line = line.push(small_button(tr!("Entfernen", "Remove"), remove));
-        }
-        container(line)
-            .padding([8, 12])
-            .style(style::framed(c.card, c.border))
+            ]))
             .into()
     }
 
@@ -424,17 +561,39 @@ impl Window {
                 .into()
         };
         let list = Column::with_children(checks.iter().map(line)).spacing(14);
-        let again = button(
-            text(tr!("Noch einmal prüfen", "Check again"))
-                .size(14)
-                .font(BOLD),
-        )
-        .style(style::secondary)
-        .padding([9, 14])
-        .on_press(Message::Page(Page::Check));
-        column![head, scrollable(card(list)).height(Length::Shrink), again]
-            .spacing(18)
-            .into()
+        let action = |label: String, message| {
+            let button = button(text(label).size(14).font(BOLD))
+                .style(style::secondary)
+                .padding([9, 14]);
+            focus::press(button, message)
+        };
+        let copy = if self.copied {
+            tr!("Kopiert", "Copied")
+        } else {
+            tr!("Diagnose kopieren", "Copy report")
+        };
+        let actions = row![
+            action(
+                tr!("Noch einmal prüfen", "Check again"),
+                Message::Page(Page::Check)
+            ),
+            action(copy, Message::CopyReport),
+        ]
+        .spacing(10);
+        let hint = text(tr!(
+            "Die Diagnose hilft bei der Fehlersuche. Sie nennt Rechnernamen und lokale \
+             Adressen, aber nichts, was du getippt oder kopiert hast.",
+            "The report helps to find mistakes. It names computers and local addresses, \
+             but nothing you typed or copied."
+        ));
+        column![
+            head,
+            scrollable(card(list)).height(Length::Shrink),
+            actions,
+            hint.size(12).color(c.muted),
+        ]
+        .spacing(18)
+        .into()
     }
 }
 
@@ -518,16 +677,25 @@ fn headline(overview: &Overview) -> (String, String) {
     }
     if let Some(computer) = in_state(LinkState::Outdated).next() {
         let name = &computer.name;
-        return (
-            tr!(
-                "{name} hat eine andere Version",
-                "{name} runs another version"
+        let hint = match &computer.version {
+            Some(version) if newer(version, VERSION) => tr!(
+                "Hier läuft {VERSION}, dort {version}. Installiere das Update auf diesem Rechner.",
+                "This is {VERSION}, over there is {version}. Install the update on this computer."
             ),
-            tr!(
-                "Beide Rechner brauchen dieselbe Version von Borderust.",
-                "Both computers need the same version of Borderust."
+            Some(version) => tr!(
+                "Hier läuft {VERSION}, dort {version}. Installiere das Update auf {name}.",
+                "This is {VERSION}, over there is {version}. Install the update on {name}."
             ),
+            None => tr!(
+                "Beide Rechner brauchen dieselbe Version. Hier läuft {VERSION}.",
+                "Both computers need the same version. This is {VERSION}."
+            ),
+        };
+        let title = tr!(
+            "{name} hat eine andere Version",
+            "{name} runs another version"
         );
+        return (title, hint);
     }
     let title = match &overview.computers[..] {
         [computer] => {
@@ -655,11 +823,11 @@ fn compare_code<'a>(peer: &str, code: &'a str) -> Element<'a, Message> {
 fn choose_edge<'a>(peer: &str) -> Element<'a, Message> {
     let c = style::colors();
     let side = |label: String, edge| {
-        button(text(label).size(15).font(BOLD).center().width(Length::Fill))
+        let button = button(text(label).size(15).font(BOLD).center().width(Length::Fill))
             .width(110)
             .padding([20, 8])
-            .style(style::secondary)
-            .on_press(Message::Send(Command::Edge(edge)))
+            .style(style::secondary);
+        focus::press(button, Message::Send(Command::Edge(edge)))
     };
     let own = tr!("Dieser Rechner", "This computer");
     let own = container(text(own).size(14).font(BOLD))
@@ -718,25 +886,36 @@ fn buttons(choices: Vec<Element<'_, Message>>) -> Element<'_, Message> {
 }
 
 fn main_button<'a>(label: String, command: Command) -> Element<'a, Message> {
-    choice(label, command).style(style::primary).into()
+    choice(label, command, style::primary)
 }
 
 fn side_button<'a>(label: String, command: Command) -> Element<'a, Message> {
-    choice(label, command).style(style::secondary).into()
+    choice(label, command, style::secondary)
 }
 
-fn choice<'a>(label: String, command: Command) -> button::Button<'a, Message> {
-    button(text(label).size(14).font(BOLD).center().width(Length::Fill))
+fn choice<'a>(
+    label: String,
+    command: Command,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+) -> Element<'a, Message> {
+    let choice = button(text(label).size(14).font(BOLD).center().width(Length::Fill))
         .width(Length::Fill)
         .padding(11)
-        .on_press(Message::Send(command))
+        .style(style);
+    focus::press(choice, Message::Send(command))
 }
 
-pub fn small_button<'a>(label: String, message: Message) -> button::Button<'a, Message> {
-    button(text(label).size(12).font(BOLD))
-        .style(style::secondary)
-        .padding([5, 10])
-        .on_press(message)
+pub fn small_button<'a>(label: String, message: Message) -> Element<'a, Message> {
+    styled_button(label, message, style::secondary)
+}
+
+pub fn styled_button<'a>(
+    label: String,
+    message: Message,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+) -> Element<'a, Message> {
+    let button = button(text(label).size(12).font(BOLD));
+    focus::press(button.style(style).padding([5, 10]), message)
 }
 
 pub fn card(body: Column<'_, Message>) -> Element<'_, Message> {
@@ -759,8 +938,16 @@ pub fn section<'a>(title: String) -> Element<'a, Message> {
 mod tests {
     use std::{path::Path, time::Duration};
 
-    use borderust_core::{config::Peer, identity::Identity, lang, screen::Rect};
-    use iced_test::{Simulator, simulator};
+    use borderust_core::{config::Peer, identity::Identity, lang, share::Transfer};
+    use iced::advanced::{
+        renderer::Headless,
+        widget::operation::{Operation, Outcome as After, focusable},
+    };
+    use iced_test::{
+        Simulator,
+        runtime::{UserInterface, user_interface},
+        simulator,
+    };
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
@@ -808,6 +995,8 @@ mod tests {
             monitors: vec![monitor(0, 0, 1920, 1080)],
             latency: Some(Duration::from_micros(1400)),
             can_wake: true,
+            transfer: None,
+            version: None,
         }
     }
 
@@ -817,6 +1006,23 @@ mod tests {
             place,
             computers,
         })
+    }
+
+    /// The settings that belong to `computer`.
+    fn known(computer: &Computer) -> Status {
+        let peer = Peer {
+            name: computer.name.clone(),
+            fingerprint: computer.fingerprint,
+            edge: computer.edge,
+            address: "192.168.1.20:24850".parse().unwrap(),
+            mac: None,
+            feel: Feel::default(),
+            passage: None,
+            shortcut: None,
+        };
+        let peers = vec![peer];
+        let settings = Settings::default();
+        Status::Config(Config { settings, peers })
     }
 
     fn away() -> Computer {
@@ -861,11 +1067,74 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_shows_the_state_and_pauses() {
+        let (mut window, mut commands) = window();
+        assert!(!window.state().can_pause);
+        window.pause_or_resume();
+        assert!(commands.try_recv().is_err());
+
+        show(&mut window, sharing(Place::Home, vec![away()]));
+        assert!(!window.state().connected);
+        let computers = vec![computer(PEER, Edge::Left)];
+        show(&mut window, sharing(Place::Home, computers));
+        let state = window.state();
+        assert!(state.connected && state.can_pause && !state.paused);
+        assert_eq!(state.title, "Verbunden mit wohnzimmer");
+        window.pause_or_resume();
+        assert_eq!(commands.try_recv(), Ok(Command::Pause));
+
+        show(&mut window, Status::Paused);
+        assert!(window.state().paused && !window.state().connected);
+        window.pause_or_resume();
+        assert_eq!(commands.try_recv(), Ok(Command::Start));
+    }
+
+    #[test]
+    fn updates_reach_every_computer() {
+        let update = || {
+            let mut update = Update::default();
+            update.version = "99.0.0".into();
+            update
+        };
+        // Asking for it here passes it on.
+        let (mut window, mut commands) = window();
+        let _ = window.update(Message::Install(update()));
+        assert_eq!(commands.try_recv(), Ok(Command::UpdateOthers));
+
+        // Being asked installs it without passing it on again.
+        let (mut window, mut commands) = self::window();
+        show(&mut window, Status::UpdateWanted);
+        assert_eq!(window.updates, Updates::Checking);
+        let _ = window.update(Message::Checked(true, Ok(Some(update()))));
+        assert_eq!(window.updates, Updates::Loading(update()));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_newer_version_elsewhere_starts_one_search() {
+        let (mut window, _commands) = window();
+        let mut computer = away();
+        computer.state = LinkState::Outdated;
+        computer.version = Some("0.0.1".into());
+        show(&mut window, sharing(Place::Home, vec![computer.clone()]));
+        assert_eq!(window.updates, Updates::Unknown);
+        computer.version = Some("99.0.0".into());
+        let status = sharing(Place::Home, vec![computer]);
+        show(&mut window, status.clone());
+        assert_eq!(window.updates, Updates::Checking);
+        let _ = window.update(Message::Checked(true, Ok(None)));
+        show(&mut window, status);
+        assert_eq!(window.updates, Updates::None);
+    }
+
+    #[test]
     fn removing_asks_once_more() {
         let (mut window, mut commands) = window();
         let computer = computer(PEER, Edge::Left);
         let who = computer.fingerprint;
+        show(&mut window, known(&computer));
         show(&mut window, sharing(Place::Home, vec![computer]));
+        click(&mut window, "Anpassen");
         click(&mut window, "Entfernen");
         click(&mut window, "Behalten");
         click(&mut window, "Entfernen");
@@ -875,20 +1144,94 @@ mod tests {
     }
 
     #[test]
+    fn every_computer_has_its_own_feel() {
+        let (mut window, mut commands) = window();
+        let computer = computer(PEER, Edge::Left);
+        let who = computer.fingerprint;
+        show(&mut window, known(&computer));
+        let feel = Feel {
+            speed: 2.0,
+            ..Feel::default()
+        };
+        let _ = window.update(Message::DraftFeel(who, feel));
+        assert!(commands.try_recv().is_err());
+        let _ = window.update(Message::SaveFeel(who));
+        assert_eq!(commands.try_recv(), Ok(Command::Feel(who, feel)));
+    }
+
+    #[test]
+    fn a_shortcut_is_set_by_pressing_it() {
+        use iced::keyboard::{
+            Event, Location, Modifiers,
+            key::{Code, Physical},
+        };
+        let press = || {
+            Message::Key(Event::KeyPressed {
+                key: Key::Named(Named::F9),
+                modified_key: Key::Named(Named::F9),
+                physical_key: Physical::Code(Code::F9),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let (mut window, mut commands) = window();
+        click(&mut window, "Einstellungen");
+        let _ = window.update(press());
+        assert!(commands.try_recv().is_err());
+        click(&mut window, "Festlegen");
+        let _ = window.update(press());
+        let Ok(Command::Shortcut(None, Some(keys))) = commands.try_recv() else {
+            panic!("no shortcut");
+        };
+        assert_eq!(keys.label(), "F9");
+        assert_eq!(window.recording, None);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_every_button() {
+        let (mut window, mut commands) = window();
+        show(&mut window, Status::Paused);
+        let size = crate::WINDOW_SIZE;
+        let new = <iced::Renderer as Headless>::new(Font::DEFAULT, 16.0.into(), None);
+        let mut renderer = iced::futures::executor::block_on(new).unwrap();
+        let cache = user_interface::Cache::default();
+        let mut ui = UserInterface::build(window.view(), size, cache, &mut renderer);
+        let mut messages = vec![];
+        let mut enter = |ui: &mut UserInterface<'_, Message, Theme, _>, renderer: &mut _| {
+            let events: Vec<_> = iced_test::simulator::tap_key(Named::Enter, None).collect();
+            let clipboard = &mut iced::advanced::clipboard::Null;
+            let cursor = iced::mouse::Cursor::Unavailable;
+            let _ = ui.update(&events, cursor, renderer, clipboard, &mut messages);
+        };
+        // Nothing has the focus yet.
+        enter(&mut ui, &mut renderer);
+        // The first button leads to the settings.
+        for _ in 0..2 {
+            let mut next: Option<Box<dyn Operation>> = Some(Box::new(focusable::focus_next()));
+            while let Some(mut operation) = next.take() {
+                ui.operate(&renderer, operation.as_mut());
+                if let After::Chain(more) = operation.finish() {
+                    next = Some(more);
+                }
+            }
+        }
+        enter(&mut ui, &mut renderer);
+        drop(ui);
+        for message in messages {
+            let _ = window.update(message);
+        }
+        assert_eq!(commands.try_recv(), Ok(Command::Start));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
     fn a_started_pairing_can_be_cancelled() {
         let (mut window, mut commands) = window();
         show(&mut window, Status::Searching);
         assert!(simulator(window.view()).click("Abbrechen").is_err());
-        let peer = Peer {
-            name: PEER.into(),
-            fingerprint: fingerprint(),
-            edge: Edge::Left,
-            address: "192.168.1.20:24850".parse().unwrap(),
-            mac: None,
-        };
-        let peers = vec![peer];
-        let settings = Settings::default();
-        show(&mut window, Status::Config(Config { settings, peers }));
+        show(&mut window, known(&computer(PEER, Edge::Left)));
         click(&mut window, "Abbrechen");
         assert_eq!(commands.try_recv(), Ok(Command::Start));
     }
@@ -897,6 +1240,7 @@ mod tests {
     fn the_self_test_starts_with_its_page() {
         let (mut window, mut commands) = window();
         click(&mut window, "Einstellungen");
+        click(&mut window, "Programm");
         click(&mut window, "Prüfen");
         assert_eq!(commands.try_recv(), Ok(Command::Check));
         simulator(window.view()).find("Prüfung läuft …").unwrap();
@@ -909,6 +1253,8 @@ mod tests {
             }]),
         );
         simulator(window.view()).find("Kein Kabel").unwrap();
+        click(&mut window, "Diagnose kopieren");
+        simulator(window.view()).find("Kopiert").unwrap();
     }
 
     #[test]
@@ -964,6 +1310,19 @@ mod tests {
             title: title.into(),
             detail: detail.into(),
         };
+        let outdated = Computer {
+            state: LinkState::Outdated,
+            version: Some("99.0.0".into()),
+            ..away()
+        };
+        let receiving = Computer {
+            transfer: Some(Transfer {
+                sending: false,
+                done: 1_300_000_000,
+                total: 3_400_000_000,
+            }),
+            ..computer(PEER, Edge::Right)
+        };
         let checks = vec![
             check(Outcome::Good, PEER, "Verbunden, 1 ms."),
             check(Outcome::Bad, "laptop", "Nicht gefunden."),
@@ -1005,7 +1364,24 @@ mod tests {
                 Page::Main,
                 sharing(Place::Away(Edge::Right), three()),
             ),
+            (
+                "outdated",
+                "",
+                "",
+                Page::Main,
+                sharing(Place::Home, vec![outdated]),
+            ),
+            (
+                "transfer",
+                "",
+                "",
+                Page::Main,
+                sharing(Place::Home, vec![receiving]),
+            ),
+            ("adjust", "", "", Page::Main, sharing(Place::Home, three())),
             ("settings", "", "", Page::Settings, Status::Paused),
+            ("settings-sharing", "", "", Page::Settings, Status::Paused),
+            ("settings-program", "", "", Page::Settings, Status::Paused),
             (
                 "settings-paper",
                 "paper",
@@ -1034,6 +1410,25 @@ mod tests {
             show(&mut window, Status::Config(config));
             show(&mut window, status);
             window.page = page;
+            window.area = match name {
+                "settings-paper" => Area::Looks,
+                "settings-sharing" => Area::Sharing,
+                "settings-program" => Area::Program,
+                _ => Area::Switching,
+            };
+            if name == "adjust" {
+                let Status::Sharing(overview) = &window.status else {
+                    unreachable!()
+                };
+                let first = overview.computers[0].clone();
+                show(&mut window, known(&first));
+                window.config.peers[0].passage = Some(Passage {
+                    start: 0.2,
+                    end: 0.8,
+                    monitor: window.monitors()[1],
+                });
+                window.open = Some(first.fingerprint);
+            }
             let view = window.view();
             let mut ui = Simulator::with_size(iced::Settings::default(), crate::WINDOW_SIZE, view);
             let picture = ui.snapshot(&style::theme()).unwrap();

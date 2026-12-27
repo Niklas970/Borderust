@@ -1,6 +1,6 @@
 name: Test build
 
-# Builds every pull request and main as a test version. It is numbered below
+# Builds main as a test version, but no pull requests. It is numbered below
 # the latest release: 0.1.0.1, 0.1.0.2 ... counts the commits since then and
 # starts again after each release. The files are attached to the run, nothing
 # appears on the releases page. In a public repository they also go to the
@@ -8,7 +8,6 @@ name: Test build
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -16,10 +15,12 @@ permissions:
 
 concurrency:
   group: test-build-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   name:
+    # Also when started by hand.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.name.outputs.name }}
@@ -27,8 +28,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          # Not the merge commit GitHub makes up for a pull request.
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - id: name
         run: |
           if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null); then
@@ -52,7 +51,7 @@ jobs:
   publish:
     needs: [name, build]
     # Nobody can read the package of a private repository without signing in.
-    if: ${{ !github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -67,17 +66,14 @@ jobs:
       - name: Push to the package
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.head_ref || github.ref_name }}
           VERSION: ${{ needs.name.outputs.name }}
         run: |
           cd files
           ls ./*.sig || { echo "Not signed, so no program would install it"; exit 0; }
-          # One tag per branch: "fix/x y" becomes "fix-x-y".
-          tag=$(printf '%s' "$BRANCH" | tr -c 'A-Za-z0-9._-' '-' | sed -E 's/^[^A-Za-z0-9]+//' | cut -c1-120)
           echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          oras push "ghcr.io/niklas970/borderust-test:$tag" \
+          oras push "ghcr.io/niklas970/borderust-test:main" \
             --artifact-type application/vnd.borderust.test \
             --annotation "version=$VERSION" \
             --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --annotation "org.opencontainers.image.description=Borderust test versions, one tag per branch" \
+            --annotation "org.opencontainers.image.description=Borderust test versions" \
             Borderust_*

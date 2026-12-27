@@ -29,8 +29,8 @@ pub type Everyone = watch::Receiver<Vec<Found>>;
 #[derive(Debug)]
 pub enum Arrival {
     Link(Link),
-    /// This peer runs another version.
-    Outdated(Fingerprint),
+    /// This peer runs another version, if known this one.
+    Outdated(Fingerprint, Option<String>),
 }
 
 /// Finds a computer that also wants to be paired. Returns true if this side
@@ -109,7 +109,9 @@ async fn keep_calling(
             }
             Ok(link) => welcome(link, &linked, &links).await,
             Err(_) => {
-                let told = links.send(Arrival::Outdated(who)).await;
+                let found = everyone.borrow().iter().find(|f| wanted(f)).cloned();
+                let version = found.and_then(|found| found.version);
+                let told = links.send(Arrival::Outdated(who, version)).await;
                 sleep(UPDATE_DELAY).await;
                 told.is_ok()
             }

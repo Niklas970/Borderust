@@ -41,11 +41,12 @@ use tokio::{
 
 use super::{CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
-    config::SwitchKey,
+    config::HoldKey,
     desktop_entry,
-    keys::Held,
+    journal::{self, Station},
+    keys::{Combination, Held, in_mask},
     protocol::{Button, Edge, Key},
-    screen::{Point, Rect, Screen},
+    screen::{Point, Rect, Screen, Segment},
     tr,
 };
 
@@ -54,6 +55,8 @@ const CAPTURE_TOKEN: &str = "portal-capture-2.token";
 const CONTROL_TOKEN: &str = "portal-control-2.token";
 /// Pulling back this many pixels ends the pushing against the edge.
 const PULL_BACK: f32 = 3.0;
+/// How long the desktop may take to say which keys are held.
+const MODIFIER_TIMEOUT: Duration = Duration::from_millis(200);
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Linux button codes, see linux/input-event-codes.h.
@@ -118,7 +121,7 @@ pub async fn open(watch: Watch, dir: &Path, steps: UnboundedSender<Step>) -> Res
                 if let Err(error) =
                     run(bus, &mut capture, &mut control, events_in, commands_out).await
                 {
-                    eprintln!("{error:#}");
+                    journal::note(format!("{error:#}"));
                 }
                 // The desktop keeps the sessions until they are closed.
                 let _ = capture.session.close().await;
@@ -143,7 +146,7 @@ async fn run(
     let mut zones_changed = pin!(portal.receive_zones_changed().await?);
     capture.enable().await?;
     let (switch_in, mut switch) = unbounded_channel();
-    let mut shortcut = Shortcut::start(&bus, capture.watch.switch_key, &switch_in);
+    let mut shortcuts = Shortcuts::start(&bus, &capture.watch, &switch_in);
 
     loop {
         let pushed_until = capture.pushing.as_ref().map(|push| push.until);
@@ -157,27 +160,33 @@ async fn run(
                     continue;
                 };
                 let corner = capture.watch.corner.into();
-                if std::mem::take(&mut capture.called) || capture.watch.delay.is_zero() {
-                    capture.last_edge = Some(edge);
-                    events.send(CaptureEvent::Crossed { edge, position })?;
-                } else if capture.screen.in_corner(edge, position, corner) {
+                let passable = signal.cursor_position().is_none_or(|(x, y)| {
+                    let (x, y) = (x.into(), y.into());
+                    capture.screen.leads_out(edge, Point { x, y })
+                });
+                if std::mem::take(&mut capture.called) {
+                    capture.cross(edge, position, &events)?;
+                } else if !passable || capture.screen.in_corner(edge, position, corner) {
                     capture.release(None).await?;
                 } else {
+                    let ask = capture.watch.hold_key != HoldKey::None;
                     let until = Instant::now() + capture.watch.delay;
-                    capture.pushing = Some(Push { edge, position, until, pulled: 0.0 });
+                    let push = Push { edge, position, until, pulled: 0.0, ask };
+                    capture.push(push, &events).await?;
                 }
             }
             () = sleep_until(pushed_until.unwrap_or_else(Instant::now)), if pushed_until.is_some() => {
-                if let Some(Push { edge, position, .. }) = capture.pushing.take() {
-                    capture.last_edge = Some(edge);
-                    events.send(CaptureEvent::Crossed { edge, position })?;
+                match capture.pushing.take() {
+                    // The desktop did not say what is held.
+                    Some(Push { ask: true, .. }) => capture.release(None).await?,
+                    Some(Push { edge, position, .. }) => capture.cross(edge, position, &events)?,
+                    None => {}
                 }
             }
-            Some(()) = switch.recv() => {
+            Some(edge) = switch.recv() => {
                 // While the mouse is away, its keys arrive below instead.
-                if capture.active.is_none() && let Some(point) = capture.way_out() {
-                    capture.called = true;
-                    control.execute(&DeviceCommand::MoveTo(point))?;
+                if capture.active.is_none() {
+                    call(capture, control, edge)?;
                 }
             }
             Some(signal) = deactivated.next() => {
@@ -185,17 +194,19 @@ async fn run(
                 if capture.active.is_some() && capture.active == signal.activation_id() {
                     capture.active = None;
                     capture.pushing = None;
+                    capture.modifiers = None;
                     events.send(CaptureEvent::Stopped)?;
                 }
             }
             Some(_) = disabled.next() => {
                 capture.pushing = None;
+                capture.modifiers = None;
                 if capture.active.take().is_some() {
                     events.send(CaptureEvent::Stopped)?;
                 }
                 // Happens after the emergency key. The next visit must work.
                 if let Err(error) = capture.enable().await {
-                    eprintln!("{error:#}");
+                    journal::note(format!("{error:#}"));
                 }
             }
             Some(_) = zones_changed.next() => {
@@ -205,10 +216,20 @@ async fn run(
             }
             event = capture.events.next() => {
                 let event = event.with_context(|| tr!("KDE hat die Mausabfrage beendet", "KDE stopped reading the mouse"))?;
-                match capture.translate(event?)? {
+                let event = event?;
+                if let EiEvent::KeyboardModifiers(event) = &event {
+                    capture.modifiers = Some(event.depressed);
+                    if let Some(push) = capture.pushing.take() {
+                        capture.push(push, &events).await?;
+                    }
+                }
+                match capture.translate(event)? {
                     Some(CaptureEvent::Stopped) => {
                         capture.release(None).await?;
                         events.send(CaptureEvent::Stopped)?;
+                        if let Some(edge) = capture.next.take() {
+                            call(capture, control, Some(edge))?;
+                        }
                     }
                     Some(event) if capture.pushing.is_some() => capture.pushed(&event).await?,
                     Some(event) => events.send(event)?,
@@ -222,11 +243,12 @@ async fn run(
             command = commands.recv() => match command {
                 Some(DeviceCommand::Release { at }) => capture.release(at).await?,
                 Some(DeviceCommand::Watch(watch)) => {
-                    if watch.switch_key != capture.watch.switch_key {
-                        shortcut.abort();
-                        shortcut = Shortcut::start(&bus, watch.switch_key, &switch_in);
+                    if watch.shortcuts != capture.watch.shortcuts {
+                        shortcuts.abort();
+                        shortcuts = Shortcuts::start(&bus, &watch, &switch_in);
                     }
-                    let moved = watch.edges != capture.watch.edges;
+                    let moved = watch.edges != capture.watch.edges
+                        || watch.passages != capture.watch.passages;
                     capture.watch = watch;
                     if moved {
                         capture.watch_edges().await?;
@@ -238,6 +260,15 @@ async fn run(
             },
         }
     }
+}
+
+/// Sends the mouse to the peer at `edge` or to the one visited last.
+fn call(capture: &mut Capture, control: &mut Control, edge: Option<Edge>) -> Result<()> {
+    if let Some(point) = capture.way_out(edge) {
+        capture.called = true;
+        control.execute(&DeviceCommand::MoveTo(point))?;
+    }
+    Ok(())
 }
 
 async fn libei(fd: OwnedFd, kind: ContextType) -> Result<(Connection, EiConvertEventStream)> {
@@ -254,49 +285,71 @@ struct Push {
     position: f32,
     until: Instant,
     pulled: f32,
+    /// It is not yet known whether the right key is held.
+    ask: bool,
 }
 
-/// Asks the desktop for the switch key.
-struct Shortcut;
+/// Asks the desktop for the shortcuts.
+struct Shortcuts;
 
-impl Shortcut {
+impl Shortcuts {
     /// Reports every use until the task is aborted.
     fn start(
         bus: &zbus::Connection,
-        key: SwitchKey,
-        used: &UnboundedSender<()>,
+        watch: &Watch,
+        used: &UnboundedSender<Option<Edge>>,
     ) -> tokio::task::JoinHandle<()> {
         let (bus, used) = (bus.clone(), used.clone());
+        let wanted = watch.shortcuts.clone();
         tokio::spawn(async move {
             // Without the portal, or if the user declines, the edge still works.
-            if let Err(error) = Self::listen(bus, key, used).await {
-                eprintln!("{error:#}");
+            if let Err(error) = Self::listen(bus, &wanted, used).await {
+                journal::note(format!("{error:#}"));
             }
         })
     }
 
     async fn listen(
         bus: zbus::Connection,
-        key: SwitchKey,
-        used: UnboundedSender<()>,
+        wanted: &[(Combination, Option<Edge>)],
+        used: UnboundedSender<Option<Edge>>,
     ) -> Result<()> {
-        let trigger = match key {
-            SwitchKey::Off => return Ok(()),
-            SwitchKey::SuperShiftSpace => "LOGO+SHIFT+space",
-            SwitchKey::CtrlAltSpace => "CTRL+ALT+space",
-            SwitchKey::ScrollLock => "Scroll_Lock",
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        // The desktop remembers the keys of every name, so other keys need
+        // another name.
+        let name = |keys: &Combination, edge: Option<Edge>| match edge {
+            None => format!("switch {}", keys.trigger()),
+            Some(edge) => format!("{edge:?} {}", keys.trigger()),
         };
+        let shortcuts: Vec<_> = wanted
+            .iter()
+            .map(|(keys, edge)| {
+                let description = match edge {
+                    None => tr!("Maus zum anderen Rechner", "Mouse to the other computer"),
+                    Some(Edge::Left) => tr!("Maus nach links", "Mouse to the left"),
+                    Some(Edge::Right) => tr!("Maus nach rechts", "Mouse to the right"),
+                    Some(Edge::Top) => tr!("Maus nach oben", "Mouse to the top"),
+                    Some(Edge::Bottom) => tr!("Maus nach unten", "Mouse to the bottom"),
+                };
+                let trigger = keys.trigger();
+                NewShortcut::new(name(keys, *edge), description).preferred_trigger(&*trigger)
+            })
+            .collect();
         let portal = GlobalShortcuts::with_connection(bus).await?;
         let mut activated = pin!(portal.receive_activated().await?);
         let session = portal.create_session(Default::default()).await?;
-        let description = tr!("Maus zum anderen Rechner", "Mouse to the other computer");
-        let shortcut = NewShortcut::new("switch", description).preferred_trigger(trigger);
         portal
-            .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
+            .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
             .await?
             .response()?;
-        while activated.next().await.is_some() {
-            used.send(())?;
+        while let Some(signal) = activated.next().await {
+            let id = signal.shortcut_id();
+            let known = wanted.iter().find(|(keys, edge)| name(keys, *edge) == id);
+            if let Some((_, edge)) = known {
+                used.send(*edge)?;
+            }
         }
         Ok(())
     }
@@ -314,7 +367,12 @@ struct Capture {
     /// Identifies the running visit.
     active: Option<u32>,
     pushing: Option<Push>,
-    /// The switch key sent the mouse to the edge.
+    /// What is held since the pointer hit the edge. The desktop sends it at the
+    /// same time, but on another way.
+    modifiers: Option<u32>,
+    /// Where the mouse goes once it is back, because a shortcut said so.
+    next: Option<Edge>,
+    /// A shortcut sent the mouse to the edge.
     called: bool,
     last_edge: Option<Edge>,
     held: Held,
@@ -334,7 +392,7 @@ impl Capture {
                 "Lesen von Maus und Tastatur nicht erlaubt",
                 "Reading mouse and keyboard was not allowed"
             ))?;
-        let (screen, barriers) = Self::set_barriers(&portal, &session, &watch.edges).await?;
+        let (screen, barriers) = Self::set_barriers(&portal, &session, &watch).await?;
         let fd = portal.connect_to_eis(&session, Default::default()).await?;
         let (connection, events) = libei(fd, ContextType::Receiver).await?;
         Ok(Self {
@@ -347,6 +405,8 @@ impl Capture {
             screen,
             active: None,
             pushing: None,
+            modifiers: None,
+            next: None,
             called: false,
             last_edge: None,
             held: Held::default(),
@@ -376,7 +436,7 @@ impl Capture {
     async fn set_barriers(
         portal: &InputCapture,
         session: &Session<InputCapture>,
-        edges: &[Edge],
+        watch: &Watch,
     ) -> Result<(Screen, Vec<(BarrierID, Edge)>)> {
         let zones = portal.zones(session, Default::default()).await?;
         let zones = zones.response()?;
@@ -392,10 +452,11 @@ impl Capture {
                 })
             })
             .collect::<Result<_>>()?;
-        let screen = Screen::new(monitors)?;
-        let lines = edges.iter().flat_map(|edge| {
-            let monitors = screen.outermost(*edge);
-            monitors.map(|monitor| (*edge, barrier_line(monitor, *edge)))
+        let screen = Screen::new(monitors)?.with_passages(&watch.passages);
+        let lines = watch.edges.iter().flat_map(|edge| {
+            let segments = screen.segments(*edge);
+            let line = |segment| (*edge, barrier_line(&segment, *edge));
+            segments.into_iter().map(line).collect::<Vec<_>>()
         });
         let lines: Vec<_> = (1..).filter_map(BarrierID::new).zip(lines).collect();
         let barriers: Vec<_> = lines
@@ -420,7 +481,7 @@ impl Capture {
 
     async fn watch_edges(&mut self) -> Result<()> {
         (self.screen, self.barriers) =
-            Self::set_barriers(&self.portal, &self.session, &self.watch.edges).await?;
+            Self::set_barriers(&self.portal, &self.session, &self.watch).await?;
         Ok(())
     }
 
@@ -447,8 +508,10 @@ impl Capture {
     }
 
     /// A place beyond the edge, so the pointer hits its barrier.
-    fn way_out(&self) -> Option<Point> {
-        let last = self.last_edge.filter(|e| self.watch.edges.contains(e));
+    fn way_out(&self, wish: Option<Edge>) -> Option<Point> {
+        let last = wish
+            .or(self.last_edge)
+            .filter(|e| self.watch.edges.contains(e));
         let edge = last.or(self.watch.edges.first().copied())?;
         let inside = self.screen.entry(edge, 0.5);
         let (dx, dy) = match edge {
@@ -484,6 +547,32 @@ impl Capture {
         self.release(None).await
     }
 
+    /// The pointer hit the edge and may go on, now or later.
+    async fn push(&mut self, mut push: Push, events: &UnboundedSender<CaptureEvent>) -> Result<()> {
+        if push.ask {
+            match self.modifiers {
+                Some(mask) if in_mask(self.watch.hold_key, mask) => push.ask = false,
+                Some(_) => return self.release(None).await,
+                None => push.until = push.until.max(Instant::now() + MODIFIER_TIMEOUT),
+            }
+        }
+        if push.ask || push.until > Instant::now() {
+            self.pushing = Some(push);
+            return Ok(());
+        }
+        self.cross(push.edge, push.position, events)
+    }
+
+    fn cross(
+        &mut self,
+        edge: Edge,
+        position: f32,
+        events: &UnboundedSender<CaptureEvent>,
+    ) -> Result<()> {
+        self.last_edge = Some(edge);
+        Ok(events.send(CaptureEvent::Crossed { edge, position })?)
+    }
+
     async fn enable(&self) -> Result<()> {
         self.portal
             .enable(&self.session, Default::default())
@@ -493,6 +582,7 @@ impl Capture {
 
     async fn release(&mut self, at: Option<Point>) -> Result<()> {
         self.pushing = None;
+        self.modifiers = None;
         self.held.clear();
         // Without an active visit there is nothing to release.
         let Some(id) = self.active.take() else {
@@ -543,7 +633,9 @@ impl Capture {
                 let key = Key(event.key.try_into()?);
                 let pressed = event.state == KeyState::Press;
                 let is_new = self.held.update(key, pressed);
-                if pressed && is_new && self.held.is_switch(key, self.watch.switch_key) {
+                let shortcut = self.watch.shortcut(&self.held, key);
+                if let (true, true, Some(edge)) = (pressed, is_new, shortcut) {
+                    self.next = edge.filter(|_| edge != self.last_edge);
                     Some(CaptureEvent::Stopped)
                 } else {
                     self.watch
@@ -564,17 +656,20 @@ impl Capture {
     }
 }
 
-/// The line the pointer must hit, covering the whole side of the monitor. The
-/// portal counts lines between pixels, so right and bottom lie one past the
+/// The line the pointer must hit, covering the whole side of the monitor. KDE
+/// refuses anything shorter, even if only a part leads to the peer. The portal counts lines between pixels, so right and bottom lie one past the
 /// last pixel.
-fn barrier_line(monitor: &Rect, edge: Edge) -> (i32, i32, i32, i32) {
-    let (left, top) = (monitor.x, monitor.y);
-    let (right, bottom) = (left + monitor.width - 1, top + monitor.height - 1);
+fn barrier_line(segment: &Segment, edge: Edge) -> (i32, i32, i32, i32) {
+    let (line, first, last) = (
+        segment.line as i32,
+        segment.ends.0 as i32,
+        segment.ends.1 as i32,
+    );
     match edge {
-        Edge::Left => (left, top, left, bottom),
-        Edge::Right => (right + 1, top, right + 1, bottom),
-        Edge::Top => (left, top, right, top),
-        Edge::Bottom => (left, bottom + 1, right, bottom + 1),
+        Edge::Left => (line, first, line, last),
+        Edge::Right => (line + 1, first, line + 1, last),
+        Edge::Top => (first, line, last, line),
+        Edge::Bottom => (first, line + 1, last, line + 1),
     }
 }
 
@@ -584,6 +679,8 @@ struct Control {
     events: EiConvertEventStream,
     pointer: Option<Device>,
     keyboard: Option<Device>,
+    keys: Kept<Key>,
+    buttons: Kept<Button>,
     sequence: u32,
     started: Instant,
 }
@@ -620,6 +717,8 @@ impl Control {
             events,
             pointer: None,
             keyboard: None,
+            keys: Kept::default(),
+            buttons: Kept::default(),
             sequence: 0,
             started: Instant::now(),
         };
@@ -669,9 +768,15 @@ impl Control {
                     .start_emulating(event.serial, self.sequence);
                 if keyboard {
                     self.keyboard = Some(event.device.clone());
+                    for (key, pressed) in self.keys.catch_up() {
+                        self.execute(&DeviceCommand::Key { key, pressed })?;
+                    }
                 }
                 if pointer {
                     self.pointer = Some(event.device);
+                    for (button, pressed) in self.buttons.catch_up() {
+                        self.execute(&DeviceCommand::Button { button, pressed })?;
+                    }
                 }
             }
             EiEvent::DevicePaused(event) => self.forget(&event.device),
@@ -692,18 +797,32 @@ impl Control {
     fn forget(&mut self, device: &Device) {
         for slot in [&mut self.pointer, &mut self.keyboard] {
             if slot.as_ref() == Some(device) {
+                journal::note("the desktop took a device away");
                 *slot = None;
             }
         }
     }
 
-    fn execute(&self, command: &DeviceCommand) -> Result<()> {
-        // Briefly missing while monitors are being rearranged.
+    fn execute(&mut self, command: &DeviceCommand) -> Result<()> {
+        match command {
+            DeviceCommand::Key { key, pressed } => {
+                self.keys.update(*key, *pressed, self.keyboard.is_some());
+            }
+            DeviceCommand::Button { button, pressed } => {
+                self.buttons
+                    .update(*button, *pressed, self.pointer.is_some());
+            }
+            _ => {}
+        }
+        // Briefly missing while monitors or the keyboard layout change.
         let device = match command {
             DeviceCommand::Key { .. } => &self.keyboard,
             _ => &self.pointer,
         };
         let Some(device) = device else {
+            if let DeviceCommand::Key { pressed, .. } = command {
+                journal::count_key(Station::Refused, *pressed);
+            }
             return Ok(());
         };
         match command {
@@ -736,6 +855,7 @@ impl Control {
                         KeyState::Released
                     };
                     keyboard.key(key.0.into(), state);
+                    journal::count_key(Station::Imitated, *pressed);
                 }
             }
             DeviceCommand::Release { .. } | DeviceCommand::Watch(_) => return Ok(()),
@@ -744,6 +864,48 @@ impl Control {
         device.device().frame(self.connection.serial(), time);
         self.connection.flush()?;
         Ok(())
+    }
+}
+
+/// What is held down, across a change of the device. When the keyboard layout
+/// or the monitors change, KDE replaces the device, but still counts everything
+/// as held. The new one ignores the release of what it never saw pressed, so
+/// the key would repeat forever.
+struct Kept<T> {
+    /// By the peer.
+    held: Vec<T>,
+    /// As far as the desktop knows.
+    known: Vec<T>,
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            held: vec![],
+            known: vec![],
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> Kept<T> {
+    fn update(&mut self, item: T, pressed: bool, delivered: bool) {
+        let lists = [Some(&mut self.held), delivered.then_some(&mut self.known)];
+        for list in lists.into_iter().flatten() {
+            list.retain(|other| *other != item);
+            if pressed {
+                list.push(item);
+            }
+        }
+    }
+
+    /// What a new device has to hear: everything held is pressed again, and
+    /// what was released in the meantime is released.
+    fn catch_up(&self) -> Vec<(T, bool)> {
+        let is_new = |item: &&T| !self.known.contains(item);
+        let pressed = self.known.iter().chain(self.held.iter().filter(is_new));
+        let released = self.known.iter().filter(|item| !self.held.contains(item));
+        let pressed = pressed.map(|item| (*item, true));
+        pressed.chain(released.map(|item| (*item, false))).collect()
     }
 }
 
@@ -771,6 +933,7 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::Passage;
 
     #[test]
     fn barriers_enclose_the_monitor() {
@@ -780,12 +943,37 @@ mod tests {
             width: 1920,
             height: 1080,
         };
-        assert_eq!(barrier_line(&monitor, Edge::Left), (100, 50, 100, 1129));
-        assert_eq!(barrier_line(&monitor, Edge::Right), (2020, 50, 2020, 1129));
-        assert_eq!(barrier_line(&monitor, Edge::Top), (100, 50, 2019, 50));
-        assert_eq!(
-            barrier_line(&monitor, Edge::Bottom),
-            (100, 1130, 2019, 1130)
-        );
+        let passage = Passage {
+            start: 0.2,
+            end: 0.4,
+            monitor,
+        };
+        let edges = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+        let screen = Screen::new(vec![monitor]).unwrap();
+        let screen = screen.with_passages(&edges.map(|edge| (edge, passage)));
+        let barrier_line = |edge| super::barrier_line(&screen.segments(edge)[0], edge);
+        assert_eq!(barrier_line(Edge::Left), (100, 50, 100, 1129));
+        assert_eq!(barrier_line(Edge::Right), (2020, 50, 2020, 1129));
+        assert_eq!(barrier_line(Edge::Top), (100, 50, 2019, 50));
+        assert_eq!(barrier_line(Edge::Bottom), (100, 1130, 2019, 1130));
+    }
+
+    #[test]
+    fn a_new_device_learns_what_is_held() {
+        let mut keys = Kept::default();
+        let [shift, a, b, c] = [42, 30, 48, 46].map(Key);
+        keys.update(shift, true, true);
+        keys.update(a, true, true);
+        keys.update(b, true, true);
+        keys.update(b, false, true);
+        // The old device is gone.
+        keys.update(a, false, false);
+        keys.update(c, true, false);
+        let expected = [(shift, true), (a, true), (c, true), (a, false)];
+        assert_eq!(keys.catch_up(), expected);
+        for (key, pressed) in expected {
+            keys.update(key, pressed, true);
+        }
+        assert_eq!(keys.catch_up(), [(shift, true), (c, true)]);
     }
 }

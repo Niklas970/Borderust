@@ -2,14 +2,17 @@
 //! keyboard and clipboard.
 
 pub mod autostart;
+pub mod awake;
 pub mod clipboard;
 pub mod config;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
 pub mod device;
+pub mod dim;
 pub mod discovery;
 pub mod engine;
 pub mod identity;
+pub mod journal;
 pub mod keys;
 pub mod lang;
 pub mod link;
@@ -26,3 +29,9 @@ pub mod tls;
 pub mod transfer;
 pub mod update;
 pub mod wake;
+
+/// Test builds carry a fourth part that counts the changes since the release.
+pub const VERSION: &str = match option_env!("BORDERUST_BUILD_NAME") {
+    Some(name) => name,
+    None => env!("CARGO_PKG_VERSION"),
+};

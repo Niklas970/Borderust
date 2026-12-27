@@ -95,9 +95,48 @@ fn outward(edge: Edge) -> f64 {
     }
 }
 
+/// The part of an edge that leads to the other computer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Passage {
+    /// From 0.0 to 1.0 along the edge of the monitor.
+    pub start: f32,
+    pub end: f32,
+    pub monitor: Rect,
+}
+
+/// A straight piece of the way out at one edge.
+#[derive(Debug, Clone, Copy)]
+pub struct Segment {
+    /// The last pixel line inside.
+    pub line: f64,
+    /// First and last pixel along it.
+    pub first: f64,
+    pub last: f64,
+    /// Both ends of the edge of the monitor.
+    pub ends: (f64, f64),
+    /// The opposite side of the monitor.
+    back: f64,
+}
+
+impl Segment {
+    fn along(&self, value: f64) -> bool {
+        (self.first..=self.last).contains(&value)
+    }
+
+    /// Whether the point is on the monitor and next to this piece.
+    fn has(&self, edge: Edge, point: Point) -> bool {
+        let (across, along) = split(edge, point);
+        let across = across.round();
+        let (low, high) = (self.line.min(self.back), self.line.max(self.back));
+        self.along(along.round()) && (low..=high).contains(&across)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
     monitors: Vec<Rect>,
+    /// Edges that only partly lead to another computer.
+    passages: Vec<(Edge, Passage)>,
 }
 
 impl Screen {
@@ -106,19 +145,77 @@ impl Screen {
             !monitors.is_empty() && monitors.iter().all(|m| m.width > 4 && m.height > 4),
             "Kein nutzbarer Bildschirm gefunden"
         );
-        Ok(Self { monitors })
+        let passages = vec![];
+        Ok(Self { monitors, passages })
     }
 
     pub fn monitors(&self) -> &[Rect] {
         &self.monitors
     }
 
+    /// The same monitors with these passages. One whose monitor is gone does
+    /// not count, so the way to the other computer cannot get lost.
+    pub fn with_passages(&self, passages: &[(Edge, Passage)]) -> Self {
+        let usable = |(edge, passage): &&(Edge, Passage)| {
+            let sane = passage.start >= 0.0 && passage.end <= 1.0 && passage.start < passage.end;
+            sane && self.is_free(*edge, &passage.monitor)
+        };
+        Self {
+            monitors: self.monitors.clone(),
+            passages: passages.iter().filter(usable).copied().collect(),
+        }
+    }
+
+    /// Whether `monitor` has no neighbour beyond `edge`.
+    pub fn is_free(&self, edge: Edge, monitor: &Rect) -> bool {
+        let line = monitor.line(edge) + outward(edge);
+        let (first, last) = monitor.span(edge);
+        let is_beyond = |other: &Rect| {
+            let (from, to) = other.span(edge);
+            other.line(edge.opposite()) == line && from <= last && to >= first
+        };
+        self.monitors.contains(monitor) && !self.monitors.iter().any(is_beyond)
+    }
+
     /// Whether a place along `edge` is less than `size` pixels away from one
     /// of its ends.
     pub fn in_corner(&self, edge: Edge, position: f32, size: f64) -> bool {
         let (start, end) = self.span(edge);
-        let along = f64::from(position) * (end - start);
-        along < size || end - start - along < size
+        let along = start + f64::from(position) * (end - start);
+        let (first, last) = match self.passage(edge) {
+            Some(passage) => passage.monitor.span(edge),
+            None => (start, end),
+        };
+        along - first < size || last - along < size
+    }
+
+    fn passage(&self, edge: Edge) -> Option<&Passage> {
+        let mut passages = self.passages.iter();
+        passages.find(|(at, _)| *at == edge).map(|(_, p)| p)
+    }
+
+    /// Where the pointer can leave through `edge`.
+    pub fn segments(&self, edge: Edge) -> Vec<Segment> {
+        let segment = |monitor: &Rect| {
+            let (first, last) = monitor.span(edge);
+            Segment {
+                line: monitor.line(edge),
+                first,
+                last,
+                ends: (first, last),
+                back: monitor.line(edge.opposite()),
+            }
+        };
+        let Some(passage) = self.passage(edge) else {
+            return self.outermost(edge).map(segment).collect();
+        };
+        let whole = segment(&passage.monitor);
+        let at = |part: f32| (whole.first + f64::from(part) * (whole.last - whole.first)).round();
+        vec![Segment {
+            first: at(passage.start),
+            last: at(passage.end),
+            ..whole
+        }]
     }
 
     /// The edge closest to a point.
@@ -131,12 +228,19 @@ impl Screen {
     }
 
     /// The monitors that touch the outermost line at `edge`.
-    pub fn outermost(&self, edge: Edge) -> impl Iterator<Item = &Rect> {
-        let line = self.line(edge);
+    fn outermost(&self, edge: Edge) -> impl Iterator<Item = &Rect> {
+        let line = self.furthest(edge);
         self.monitors.iter().filter(move |m| m.line(edge) == line)
     }
 
     fn line(&self, edge: Edge) -> f64 {
+        match self.passage(edge) {
+            Some(passage) => passage.monitor.line(edge),
+            None => self.furthest(edge),
+        }
+    }
+
+    fn furthest(&self, edge: Edge) -> f64 {
         let sign = outward(edge);
         let furthest = self
             .monitors
@@ -147,11 +251,18 @@ impl Screen {
     }
 
     fn span(&self, edge: Edge) -> (f64, f64) {
-        self.outermost(edge)
-            .map(|m| m.span(edge))
+        self.segments(edge)
+            .iter()
+            .map(|s| (s.first, s.last))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| {
                 (a.0.min(b.0), a.1.max(b.1))
             })
+    }
+
+    /// Whether a point at `edge` lies where the way out is.
+    pub fn leads_out(&self, edge: Edge, point: Point) -> bool {
+        let along = split(edge, point).1.round();
+        self.segments(edge).iter().any(|s| s.along(along))
     }
 
     /// Where a point lies along `edge`, from 0.0 to 1.0.
@@ -173,9 +284,9 @@ impl Screen {
         let line = self.line(edge);
         // Monitors at the edge can have a gap between them.
         let along = self
-            .outermost(edge)
-            .map(|m| m.span(edge))
-            .map(|(first, last)| along.clamp(first, last))
+            .segments(edge)
+            .iter()
+            .map(|s| along.clamp(s.first, s.last))
             .min_by(|a, b| (a - along).abs().total_cmp(&(b - along).abs()))
             .unwrap_or(along);
         join(edge, line - outward(edge) * ENTRY_DEPTH, along)
@@ -188,10 +299,9 @@ impl Screen {
         if (across - self.line(edge)) * outward(edge) <= -margin {
             return None;
         }
-        let (_, along) = split(edge, from);
-        self.outermost(edge)
-            .map(|m| m.span(edge))
-            .any(|(first, last)| (first..=last).contains(&along.round()))
+        self.segments(edge)
+            .iter()
+            .any(|segment| segment.has(edge, from))
             .then(|| self.position(edge, to))
     }
 
@@ -205,9 +315,12 @@ impl Screen {
             .unwrap_or(point)
     }
 
-    /// Like [`Self::nearest`], but keeps [`MARGIN`] to `edge`.
+    /// Like [`Self::nearest`], but keeps [`MARGIN`] to the way out at `edge`.
     pub fn nearest_inside(&self, point: Point, edge: Edge) -> Point {
         let point = self.nearest(point);
+        if !self.segments(edge).iter().any(|s| s.has(edge, point)) {
+            return point;
+        }
         let (across, along) = split(edge, point);
         let sign = outward(edge);
         let limit = self.line(edge) * sign - MARGIN;
@@ -315,6 +428,56 @@ mod tests {
         assert_eq!(screen.nearest(to), from);
         assert_eq!(screen.outermost(Edge::Left).count(), 1);
         assert_eq!(screen.outermost(Edge::Bottom).count(), 2);
+    }
+
+    #[test]
+    fn a_passage_is_the_only_way_out() {
+        let small = rect(-1280, 416, 1280, 1024);
+        let screen = double();
+        // The big one has free space above the small one, but not beside it.
+        assert!(screen.is_free(Edge::Left, &small));
+        assert!(!screen.is_free(Edge::Left, &rect(0, 0, 2560, 1440)));
+        assert!(!screen.is_free(Edge::Right, &small));
+
+        // The top edge of the small monitor lies below that of the big one.
+        let (start, end) = (0.5, 1.0);
+        let monitor = small;
+        let passage = Passage {
+            start,
+            end,
+            monitor,
+        };
+        let screen = screen.with_passages(&[(Edge::Top, passage)]);
+        let at = |x: f64, y: f64| Point { x, y };
+        let up = |x: f64, y: f64| screen.crossing(at(x, y), at(x, y - 5.0), Edge::Top, 0.0);
+        assert!(up(-100.0, 416.0).is_some());
+        assert_eq!(up(-1000.0, 416.0), None);
+        // On the big monitor nothing leads out, not even further up.
+        assert_eq!((up(100.0, 0.0), up(100.0, 200.0)), (None, None));
+        assert_eq!(
+            screen.nearest_inside(at(100.0, 0.0), Edge::Top),
+            at(100.0, 0.0)
+        );
+
+        for position in [0.0, 0.5, 1.0] {
+            let point = screen.entry(Edge::Top, position);
+            assert_eq!(screen.nearest_inside(point, Edge::Top), point);
+            assert!((screen.position(Edge::Top, point) - position).abs() < 0.001);
+            assert_eq!(point.y, 418.0);
+        }
+        // Its start is no corner of the monitor.
+        assert!(!screen.in_corner(Edge::Top, 0.0, 50.0) && screen.in_corner(Edge::Top, 1.0, 50.0));
+    }
+
+    #[test]
+    fn a_passage_on_a_missing_monitor_does_not_count() {
+        let passage = Passage {
+            start: 0.0,
+            end: 0.5,
+            monitor: rect(5000, 0, 800, 600),
+        };
+        let screen = single().with_passages(&[(Edge::Left, passage)]);
+        assert_eq!(screen, single());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::{
 
 use borderust_core::{
     clipboard::{Clipboard, Content, Request},
-    config::{Config, Peer},
+    config::{Config, Feel, Peer},
     device::{CaptureEvent, DeviceCommand, Mouse},
     engine::Place,
     identity::Identity,
@@ -17,11 +17,14 @@ use borderust_core::{
     meeting::Arrival,
     protocol::{Button, Edge, Key},
     screen::{Rect, Screen},
-    share::{self, Event, LinkState, Overview, Tools},
+    share::{self, Event, LinkState, Order, Overview, Tools},
     tls::Trust,
 };
 use tokio::{
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
+    },
     task::JoinHandle,
     time::timeout,
 };
@@ -63,9 +66,13 @@ struct Computer {
     mouse: UnboundedSender<CaptureEvent>,
     commands: UnboundedReceiver<DeviceCommand>,
     links: mpsc::Sender<Arrival>,
-    configs: UnboundedSender<Config>,
+    orders: UnboundedSender<Order>,
     events: UnboundedReceiver<Event>,
     clipboard: Shared,
+    active: watch::Sender<bool>,
+    kept_awake: UnboundedReceiver<()>,
+    dimmed: watch::Receiver<u8>,
+    used: UnboundedSender<()>,
     task: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -89,6 +96,9 @@ impl Computer {
                 edge: *edge,
                 address: "127.0.0.1:1".parse().unwrap(),
                 mac: None,
+                feel: Feel::default(),
+                passage: None,
+                shortcut: None,
             });
         }
         let trusted = peers.iter().map(|(peer, _)| peer.fingerprint()).collect();
@@ -96,7 +106,7 @@ impl Computer {
         let (mouse, events) = unbounded_channel();
         let (commands_in, commands) = unbounded_channel();
         let (links, arrivals) = mpsc::channel(1);
-        let (configs, configs_out) = unbounded_channel();
+        let (orders, orders_out) = unbounded_channel();
         let (events_in, events_out) = unbounded_channel();
         let clipboard_content = Arc::new(Mutex::new(Content::Text(String::new())));
         let device = Mouse {
@@ -104,31 +114,36 @@ impl Computer {
             events,
             commands: commands_in,
         };
+        let (active, active_out) = watch::channel(false);
+        let (keep_awake, kept_awake) = unbounded_channel();
+        let (dim, dimmed) = watch::channel(0);
+        let (used, used_out) = unbounded_channel();
         let tools = Tools {
+            dim,
+            used: used_out,
             clipboard: Some(clipboard(&clipboard_content)),
             locked: unbounded_channel().1,
+            active: active_out,
+            keep_awake,
             folder: "unused".into(),
         };
         let watcher = move |event| {
             let _ = events_in.send(event);
         };
-        let task = share::run(
-            device,
-            tools,
-            config.clone(),
-            arrivals,
-            configs_out,
-            watcher,
-        );
+        let task = share::run(device, tools, config.clone(), arrivals, orders_out, watcher);
         Self {
             port,
             config,
             mouse,
             commands,
             links,
-            configs,
+            orders,
             events: events_out,
             clipboard: clipboard_content,
+            active,
+            kept_awake,
+            dimmed,
+            used,
             task: tokio::spawn(task),
         }
     }
@@ -253,9 +268,9 @@ async fn the_clipboard_can_stay_at_home() {
     let (mut a, mut b) = pair().await;
     let mut config = a.config.clone();
     config.settings.clipboard = false;
-    config.settings.speed = 3.0;
-    a.configs.send(config).unwrap();
-    // The change of speed shows that the settings have arrived.
+    config.settings.edge_delay_ms = 50;
+    a.orders.send(Order::Configure(config)).unwrap();
+    // The change of the edge shows that the settings have arrived.
     a.commands.recv().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     a.copy("geheim");
@@ -308,7 +323,7 @@ async fn moving_a_screen_moves_it_on_both_sides() {
     let who = a.config.peers[0].fingerprint;
     let mut config = a.config.clone();
     config.arrange(who, Edge::Top);
-    a.configs.send(config).unwrap();
+    a.orders.send(Order::Configure(config)).unwrap();
     loop {
         if let Some(Event::Arrange(_, edge)) = b.events.recv().await {
             assert_eq!(edge, Edge::Bottom);
@@ -320,6 +335,63 @@ async fn moving_a_screen_moves_it_on_both_sides() {
     assert_eq!(a.next().await, DeviceCommand::Release { at: None });
     a.cross(Edge::Top);
     assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+}
+
+#[tokio::test]
+async fn an_update_is_passed_on() {
+    let (a, mut b) = pair().await;
+    a.orders.send(Order::UpdateOthers).unwrap();
+    let asked = async { while !matches!(b.events.recv().await, Some(Event::Update)) {} };
+    timeout(Duration::from_secs(5), asked).await.unwrap();
+}
+
+#[tokio::test]
+async fn working_here_keeps_the_others_awake() {
+    let (mut a, mut b) = pair().await;
+    a.active.send(true).unwrap();
+    let kept = timeout(Duration::from_secs(5), b.kept_awake.recv());
+    kept.await.unwrap().unwrap();
+    // Being kept awake is not the same as being used.
+    let back = timeout(Duration::from_secs(3), a.kept_awake.recv());
+    assert!(back.await.is_err());
+}
+
+#[tokio::test]
+async fn only_the_screen_with_the_mouse_is_bright() {
+    async fn is(computer: &mut Computer, percent: u8) {
+        let dimmed = computer.dimmed.wait_for(|now| *now == percent);
+        timeout(Duration::from_secs(5), dimmed)
+            .await
+            .expect("not dimmed")
+            .unwrap();
+    }
+
+    let (mut a, mut b) = pair().await;
+    for computer in [&mut a, &mut b] {
+        let mut config = computer.config.clone();
+        config.settings.dim = 50;
+        // Shows that the settings have arrived.
+        config.settings.edge_delay_ms = 50;
+        computer.orders.send(Order::Configure(config)).unwrap();
+        computer.commands.recv().await;
+        assert_eq!(*computer.dimmed.borrow(), 0);
+    }
+    a.cross(Edge::Right);
+    is(&mut a, 50).await;
+    b.next().await;
+    // Captured movements are no use of this computer.
+    a.used.send(()).unwrap();
+    a.send(CaptureEvent::Motion { dx: -50.0, dy: 0.0 });
+    is(&mut a, 0).await;
+    is(&mut b, 50).await;
+    // Somebody takes the other mouse.
+    b.used.send(()).unwrap();
+    is(&mut b, 0).await;
+
+    a.cross(Edge::Right);
+    is(&mut a, 50).await;
+    b.port.close().await;
+    is(&mut a, 0).await;
 }
 
 #[tokio::test]

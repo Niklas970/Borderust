@@ -7,9 +7,10 @@ use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
-    config::{Settings, SwitchKey},
+    config::{Config, HoldKey},
+    keys::{Combination, Held},
     protocol::{Button, Edge, Key},
-    screen::{Point, Screen},
+    screen::{Passage, Point, Screen},
 };
 
 #[cfg(target_os = "linux")]
@@ -32,26 +33,45 @@ pub enum Step {
 pub struct Watch {
     /// The sides on which a peer stands.
     pub edges: Vec<Edge>,
+    /// Those that only partly lead to the peer.
+    pub passages: Vec<(Edge, Passage)>,
     /// The keyboard goes along.
     pub keyboard: bool,
     /// How long the mouse has to push against the edge.
     pub delay: Duration,
     /// Distance to the corners, in pixels, in which nothing happens.
     pub corner: u16,
+    /// Has to be held meanwhile.
+    pub hold_key: HoldKey,
     pub fullscreen_lock: bool,
-    pub switch_key: SwitchKey,
+    /// What these keys bring the mouse to: the peer at this side, or the one
+    /// visited last.
+    pub shortcuts: Vec<(Combination, Option<Edge>)>,
 }
 
 impl Watch {
-    pub fn new(edges: Vec<Edge>, settings: &Settings) -> Self {
+    pub fn new(config: &Config) -> Self {
+        let settings = &config.settings;
+        let last = settings.switch_key.clone().map(|keys| (keys, None));
+        let peers = config.peers.iter();
+        let peers = peers.filter_map(|p| Some((p.shortcut.clone()?, Some(p.edge))));
         Self {
-            edges,
+            edges: config.peers.iter().map(|p| p.edge).collect(),
+            passages: config.passages(),
             keyboard: settings.keyboard,
             delay: Duration::from_millis(settings.edge_delay_ms.into()),
             corner: settings.corner,
+            hold_key: settings.hold_key,
             fullscreen_lock: settings.fullscreen_lock,
-            switch_key: settings.switch_key,
+            shortcuts: last.into_iter().chain(peers).collect(),
         }
+    }
+
+    /// Where the shortcut that was just completed leads to.
+    fn shortcut(&self, held: &Held, pressed: Key) -> Option<Option<Edge>> {
+        let mut shortcuts = self.shortcuts.iter();
+        let used = shortcuts.find(|(keys, _)| held.is(keys, pressed));
+        used.map(|(_, edge)| *edge)
     }
 }
 
