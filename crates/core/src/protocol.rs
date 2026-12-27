@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::screen::Rect;
 
-/// Raised on every incompatible change to the types in this module.
-pub const PROTOCOL_VERSION: u16 = 7;
+/// Raised on every incompatible change to the types in this module. Computers
+/// with different versions still have to understand [`Message::Hello`] and
+/// [`Message::Update`], so both keep their form and their place.
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -129,6 +131,14 @@ pub enum Message {
     Active,
     /// The user is updating the sender and wants the receiver to follow.
     Update,
+    /// Whether the sender takes what is copied on the receiver.
+    Clipboard {
+        wanted: bool,
+    },
+    /// While this is true, the visiting mouse stays on the receiver.
+    Stay {
+        on: bool,
+    },
 }
 
 /// Relative pointer movement in pixels.
@@ -189,6 +199,17 @@ mod tests {
             let decoded: Message = decode(&encode(&message).unwrap()).unwrap();
             assert!(decoded == message, "{message:?} changed");
         }
+    }
+
+    /// Otherwise older versions could not be asked to update.
+    #[test]
+    fn the_first_words_never_change() {
+        let hello = Message::Hello {
+            version: 300,
+            name: "ab".into(),
+        };
+        assert_eq!(encode(&hello).unwrap(), [0, 0xac, 2, 2, b'a', b'b']);
+        assert_eq!(encode(&Message::Update).unwrap(), [15]);
     }
 
     #[test]

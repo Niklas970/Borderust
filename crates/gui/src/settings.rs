@@ -3,8 +3,7 @@
 use std::fmt;
 
 use borderust_core::{
-    config::{HoldKey, Language, Settings},
-    identity::Fingerprint,
+    config::{HoldKey, Language, Settings, Shortcut},
     keys::Combination,
     lang,
     session::Command,
@@ -186,12 +185,12 @@ pub fn list<'a, T: Clone + PartialEq + 'a>(
 /// A shortcut that can be changed by pressing another one.
 pub fn shortcut<'a>(
     window: &Window,
-    who: Option<Fingerprint>,
+    which: Shortcut,
     label: String,
     hint: String,
     now: Option<&Combination>,
 ) -> Element<'a, Message> {
-    let recording = window.recording == Some(who);
+    let recording = window.recording == Some(which);
     let hint = if recording {
         tr!(
             "Drück die neuen Tasten, oder Esc zum Abbrechen.",
@@ -205,13 +204,13 @@ pub fn shortcut<'a>(
         Some(keys) => keys.label(),
         None => tr!("Festlegen", "Set"),
     };
-    let record = Message::Record((!recording).then_some(who));
+    let record = Message::Record((!recording).then_some(which));
     let mut line = row![
         described(label, hint),
         styled_button(name, record, style::tab(recording)),
     ];
     if now.is_some() && !recording {
-        let clear = Message::Send(Command::Shortcut(who, None));
+        let clear = Message::Send(Command::Shortcut(which, None));
         line = line.push(small_button(tr!("Aus", "Off"), clear));
     }
     line.spacing(8).align_y(Alignment::Center).into()
@@ -285,13 +284,23 @@ fn switching(window: &Window) -> Element<'_, Message> {
         ),
         shortcut(
             window,
-            None,
+            Shortcut::Last,
             tr!("Tastenkürzel", "Keyboard shortcut"),
             tr!(
                 "Wechselt ohne den Rand hin und zurück.",
                 "Switches back and forth without the edge."
             ),
             settings.switch_key.as_ref(),
+        ),
+        shortcut(
+            window,
+            Shortcut::Stay,
+            tr!("Maus festhalten", "Keep the mouse"),
+            tr!(
+                "Sie bleibt auf ihrem Rechner, bis du es noch einmal drückst.",
+                "It stays on its computer until you press this again."
+            ),
+            settings.stay_key.as_ref(),
         ),
     ];
     if cfg!(windows) {
@@ -313,6 +322,18 @@ fn switching(window: &Window) -> Element<'_, Message> {
         ),
         settings.notice,
         |on| change(settings, |s| s.notice = on),
+    ));
+    body = body.push(switch(
+        tr!(
+            "Zeiger beim Ankommen zeigen",
+            "Show the pointer when it arrives"
+        ),
+        tr!(
+            "Ein Ring schließt sich kurz um die Maus.",
+            "A ring briefly closes around the mouse."
+        ),
+        settings.ring,
+        |on| change(settings, |s| s.ring = on),
     ));
     let dim = settings.dim;
     body = body.push(sliding(
@@ -355,8 +376,10 @@ fn sharing(settings: &Settings) -> Element<'_, Message> {
         switch(
             tr!("Zwischenablage", "Clipboard"),
             tr!(
-                "Kopierte Texte und Bilder gehen mit der Maus mit.",
-                "Copied texts and pictures go along with the mouse."
+                "Kopierte Texte und Bilder gehen mit der Maus mit, Passwörter aus \
+                 Passwort-Managern nicht.",
+                "Copied texts and pictures go along with the mouse, passwords from \
+                 password managers do not."
             ),
             settings.clipboard,
             |on| change(settings, |s| s.clipboard = on),

@@ -130,6 +130,7 @@ pub async fn pair(
         feel: Feel::default(),
         passage: None,
         shortcut: None,
+        clipboard: true,
     };
     // Closing right away could swallow our confirmation.
     link.sender.finish().await;

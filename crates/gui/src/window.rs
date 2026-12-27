@@ -8,9 +8,11 @@ use std::{
 
 use borderust_core::{
     VERSION, autostart,
-    config::{Config, Feel, Settings},
+    config::{Config, Feel, Settings, Shortcut},
     device::Step,
     engine::Place,
+    files,
+    firewall::Help,
     identity::Fingerprint,
     journal,
     protocol::Edge,
@@ -60,9 +62,10 @@ pub struct Window {
     pub removing: Option<Fingerprint>,
     /// The computer whose settings are shown.
     pub open: Option<Fingerprint>,
-    /// The shortcut that gets the next keys. The inner one is missing for the
-    /// computer visited last.
-    pub recording: Option<Option<Fingerprint>>,
+    /// The shortcut that gets the next keys.
+    pub recording: Option<Shortcut>,
+    /// Why the firewall could not be opened.
+    firewall_error: Option<String>,
     /// An address typed by hand, in case the search finds nothing.
     address: String,
     bad_address: bool,
@@ -107,11 +110,19 @@ pub enum Message {
     DraftPassage(Fingerprint, Passage),
     SavePassage(Fingerprint),
     Open(Option<Fingerprint>),
-    Record(Option<Option<Fingerprint>>),
+    Record(Option<Shortcut>),
+    /// Asks for files for this computer.
+    ChooseFiles(Fingerprint),
+    Chosen(Fingerprint, Result<Vec<PathBuf>, String>),
     Key(keyboard::Event),
     Autostart(bool),
     Removing(Option<Fingerprint>),
     CopyReport,
+    CopyCommand(String),
+    #[cfg(windows)]
+    AllowInFirewall,
+    #[cfg(windows)]
+    Allowed(Result<(), String>),
     Address(String),
     Connect,
     LookForUpdate,
@@ -141,6 +152,7 @@ impl Window {
             removing: None,
             open: None,
             recording: None,
+            firewall_error: None,
             address: String::new(),
             bad_address: false,
             commands,
@@ -177,6 +189,7 @@ impl Window {
                 self.recording = None;
                 if page == Page::Check {
                     self.checks = None;
+                    self.firewall_error = None;
                     self.copied = false;
                     self.send(Command::Check);
                 }
@@ -213,9 +226,9 @@ impl Window {
             }
             Message::Key(event) => match (self.recording, keys::record(&event)) {
                 (Some(_), Recorded::Cancelled) => self.recording = None,
-                (Some(who), Recorded::Keys(keys)) => {
+                (Some(which), Recorded::Keys(keys)) => {
                     self.recording = None;
-                    self.send(Command::Shortcut(who, Some(keys)));
+                    self.send(Command::Shortcut(which, Some(keys)));
                 }
                 _ => {}
             },
@@ -236,6 +249,30 @@ impl Window {
                 let report = journal::report(VERSION, &self.config.settings, checks);
                 return iced::clipboard::write(report);
             }
+            Message::CopyCommand(command) => return iced::clipboard::write(command),
+            #[cfg(windows)]
+            Message::AllowInFirewall => {
+                self.firewall_error = None;
+                let work = async { borderust_core::firewall::allow() };
+                return Task::perform(work, |done| {
+                    Message::Allowed(done.map_err(|error| format!("{error:#}")))
+                });
+            }
+            #[cfg(windows)]
+            Message::Allowed(Ok(())) => return self.update(Message::Page(Page::Check)),
+            #[cfg(windows)]
+            Message::Allowed(Err(error)) => self.firewall_error = Some(error),
+            Message::ChooseFiles(who) => {
+                return Task::perform(async { files::choose() }, move |chosen| {
+                    Message::Chosen(who, chosen.map_err(|error| format!("{error:#}")))
+                });
+            }
+            Message::Chosen(who, Ok(paths)) => {
+                if !paths.is_empty() {
+                    self.send(Command::SendFiles(who, paths));
+                }
+            }
+            Message::Chosen(_, Err(error)) => journal::note(error),
             Message::Removing(who) => self.removing = who,
             Message::Address(address) => {
                 self.address = address;
@@ -513,11 +550,14 @@ impl Window {
             overview,
             config: &self.config,
         };
-        let page = column![page(title, hint, vec![]), desk.view()].spacing(14);
-        // The settings of one computer need the room.
+        let title = page(title, hint, vec![]);
+        // The settings of one computer need most of the room.
         if alone.is_some() {
-            return page.push(rows).into();
+            let desk = container(desk.view()).height(Length::FillPortion(2));
+            let rows = scrollable(rows).spacing(8).height(Length::FillPortion(5));
+            return column![title, desk, rows].spacing(14).into();
         }
+        let page = column![title, desk.view()].spacing(14);
         let tip = text(tr!(
             "Zieh einen Rechner auf die Seite, auf der er steht.",
             "Drag a computer to the side on which it stands."
@@ -530,6 +570,43 @@ impl Window {
                 side_button(tr!("Rechner hinzufügen", "Add computer"), PAIR),
             ]))
             .into()
+    }
+
+    /// What to do about a firewall that keeps the computers apart.
+    fn firewall<'a>(&self, help: &Help) -> Element<'a, Message> {
+        let c = style::colors();
+        let (words, name, message) = match help {
+            #[cfg(windows)]
+            Help::Allow => (
+                text(tr!(
+                    "Windows fragt danach, ob Borderust etwas ändern darf.",
+                    "Windows will ask whether a change is allowed."
+                )),
+                tr!("Firewall freigeben", "Allow in firewall"),
+                Message::AllowInFirewall,
+            ),
+            Help::Command(command) => (
+                text(command.clone()).font(Font::MONOSPACE),
+                tr!("Befehl kopieren", "Copy command"),
+                Message::CopyCommand(command.clone()),
+            ),
+        };
+        let words = match &self.firewall_error {
+            Some(error) => text(error.clone()).color(c.danger),
+            None => words,
+        };
+        column![
+            text(tr!(
+                "Falls die Firewall sperrt, auf beiden Rechnern:",
+                "If a firewall is in the way, on both computers:"
+            ))
+            .size(12)
+            .color(c.muted),
+            words.size(12),
+            small_button(name, message),
+        ]
+        .spacing(6)
+        .into()
     }
 
     fn check_page(&self) -> Element<'_, Message> {
@@ -552,10 +629,13 @@ impl Window {
                 Outcome::Limited => c.accent,
                 Outcome::Bad => c.danger,
             };
-            let words = column![
+            let mut words = column![
                 text(check.title.clone()).size(14).font(BOLD),
                 text(check.detail.clone()).size(12).color(c.muted),
             ];
+            if let Some(help) = &check.help {
+                words = words.push(self.firewall(help));
+            }
             row![text("●").size(12).color(color), words.spacing(3)]
                 .spacing(10)
                 .into()
@@ -618,6 +698,15 @@ fn headline(overview: &Overview) -> (String, String) {
         let computer = overview.computers.iter().find(|c| c.edge == edge);
         computer.map_or("?", |c| c.name.as_str())
     };
+    if overview.stay && overview.place == Place::Home {
+        return (
+            tr!("Maus bleibt hier", "Mouse stays here"),
+            tr!(
+                "Das Tastenkürzel zum Festhalten gibt sie wieder frei.",
+                "The shortcut for keeping it lets it go again."
+            ),
+        );
+    }
     match overview.place {
         Place::Away(edge) => {
             let name = name(edge);
@@ -683,8 +772,8 @@ fn headline(overview: &Overview) -> (String, String) {
                 "This is {VERSION}, over there is {version}. Install the update on this computer."
             ),
             Some(version) => tr!(
-                "Hier läuft {VERSION}, dort {version}. Installiere das Update auf {name}.",
-                "This is {VERSION}, over there is {version}. Install the update on {name}."
+                "Hier läuft {VERSION}, dort {version}. „Aktualisieren“ holt dort das Update.",
+                "This is {VERSION}, over there is {version}. “Update” gets the update there."
             ),
             None => tr!(
                 "Beide Rechner brauchen dieselbe Version. Hier läuft {VERSION}.",
@@ -1005,6 +1094,7 @@ mod tests {
             monitors: vec![monitor(0, 0, 2560, 1440), monitor(2560, 200, 1920, 1080)],
             place,
             computers,
+            stay: false,
         })
     }
 
@@ -1019,6 +1109,7 @@ mod tests {
             feel: Feel::default(),
             passage: None,
             shortcut: None,
+            clipboard: true,
         };
         let peers = vec![peer];
         let settings = Settings::default();
@@ -1160,6 +1251,28 @@ mod tests {
     }
 
     #[test]
+    fn chosen_files_go_to_their_computer() {
+        let (mut window, mut commands) = window();
+        let who = computer(PEER, Edge::Left).fingerprint;
+        let _ = window.update(Message::Chosen(who, Ok(vec![])));
+        assert!(commands.try_recv().is_err());
+        let files = vec![PathBuf::from("a.txt")];
+        let _ = window.update(Message::Chosen(who, Ok(files.clone())));
+        assert_eq!(commands.try_recv(), Ok(Command::SendFiles(who, files)));
+    }
+
+    #[test]
+    fn only_an_older_computer_can_be_updated_from_here() {
+        let (mut window, mut commands) = window();
+        let mut old = away();
+        old.state = LinkState::Outdated;
+        old.version = Some("0.0.1".into());
+        show(&mut window, sharing(Place::Home, vec![old]));
+        click(&mut window, "Aktualisieren");
+        assert_eq!(commands.try_recv(), Ok(Command::UpdateOthers));
+    }
+
+    #[test]
     fn a_shortcut_is_set_by_pressing_it() {
         use iced::keyboard::{
             Event, Location, Modifiers,
@@ -1182,7 +1295,7 @@ mod tests {
         assert!(commands.try_recv().is_err());
         click(&mut window, "Festlegen");
         let _ = window.update(press());
-        let Ok(Command::Shortcut(None, Some(keys))) = commands.try_recv() else {
+        let Ok(Command::Shortcut(Shortcut::Last, Some(keys))) = commands.try_recv() else {
             panic!("no shortcut");
         };
         assert_eq!(keys.label(), "F9");
@@ -1250,6 +1363,7 @@ mod tests {
                 outcome: Outcome::Bad,
                 title: "Netzwerk".into(),
                 detail: "Kein Kabel".into(),
+                help: None,
             }]),
         );
         simulator(window.view()).find("Kein Kabel").unwrap();
@@ -1309,6 +1423,7 @@ mod tests {
             outcome,
             title: title.into(),
             detail: detail.into(),
+            help: None,
         };
         let outdated = Computer {
             state: LinkState::Outdated,
@@ -1325,7 +1440,10 @@ mod tests {
         };
         let checks = vec![
             check(Outcome::Good, PEER, "Verbunden, 1 ms."),
-            check(Outcome::Bad, "laptop", "Nicht gefunden."),
+            Check {
+                help: Some(Help::Command("sudo ufw allow 24850/udp".into())),
+                ..check(Outcome::Bad, "laptop", "Nicht gefunden.")
+            },
         ];
         for (name, look, accent, page, status) in [
             ("search", "", "", Page::Main, Status::Searching),

@@ -46,6 +46,7 @@ fn start(dir: &Path, port: u16) -> Session {
     let folders = Folders {
         config: dir.into(),
         received: dir.join("received"),
+        downloads: dir.join("downloads"),
     };
     session::start(folders, port).unwrap()
 }

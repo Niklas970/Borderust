@@ -40,17 +40,18 @@ As of December 2026.
 
 - **Push it over the edge.** The mouse switches on the side where the other screen stands: left, right, top or bottom. Clicks and scrolling go along.
 - **The keyboard follows.** It types where the mouse is.
-- **Shared clipboard.** Copied texts, pictures and files go along with the mouse.
+- **Shared clipboard.** Copied texts, pictures and files go along with the mouse, if you like only for some computers. What a password manager marks as secret stays where it is.
+- **Send files directly.** Choose files and they end up in the downloads folder of the other computer, without copy and paste.
 - **Up to four neighbours.** One on each side. Drag them in the window to where they stand.
 - **Pairing by code.** Both computers find each other in the network and show the same six digits. There are no addresses or keys to type.
 - **Encrypted.** From then on Borderust accepts only paired computers.
-- **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches.
+- **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches, and a ring closes around the pointer.
 - **No switching by accident.** Set a delay at the edge or a key to hold, lock the corners, or let fullscreen games keep the mouse (Windows).
-- **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own.
-- **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer, and which part of which screen leads there.
+- **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own. One more keeps the mouse on its computer until you press it again.
+- **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer, and which part of which screen leads there. Keys can trade places, too, for example Alt and Meta.
 - **Shows where the mouse is.** If you like, the screens it has left get darker, until it comes back or somebody uses that computer directly.
 - **Locks, wakes and keeps awake.** Lock all computers together, keep the others awake while you work on one, and wake a sleeping one over the network.
-- **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.
+- **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once. After waking up, the computers connect again within a few seconds.
 - **Dragging stays safe.** The mouse does not switch while a button is held.
 - **Stays out of the way.** Lives in the tray, shows its state and can be paused there, starts when you sign in if you like, and updates itself and the other computers with one click.
 - **Looks like you want.** Nine looks, nine accent colours, German and English.
@@ -95,11 +96,11 @@ Next time, starting it on both computers is enough. **Add computer** pairs one m
 
 ### The other computer is not found
 
-Enter its address in the window. On at least one computer the firewall has to let UDP port 24850 through. If a computer was paired before, choose **Add computer** there.
+Enter its address in the window. On at least one computer the firewall has to let UDP port 24850 through. If a computer was paired before, choose **Add computer** there. For paired computers the self-test helps: on Windows it allows Borderust in the firewall, on Linux it shows the right command for ufw or firewalld.
 
 ### Something does not work
 
-**Settings → Program → Self-test** checks the network, the connection and what the desktop allows. **Copy report** puts the result and the latest errors into the clipboard, for example for an issue.
+**Settings → Program → Self-test** checks the network, the connection and what the desktop allows. **Copy report** puts the result, the latest errors and the last crash into the clipboard, for example for an issue.
 
 ## Privacy
 
@@ -111,6 +112,7 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 - Without a mouse attached, the pointer may be invisible on Windows.
 - Linux desktops other than KDE are untested.
 - Copied files: up to 16 GB together, 1 GB unless you change it. Links inside folders are left out.
+- Borderust only recognizes passwords that the password manager marks, as KeePassXC does. Browser extensions mostly do not. Text you select and copy yourself is shared as usual.
 - On Linux, fullscreen games do not lock the mouse. The delay at the edge helps.
 - Waking works over a cable and only if it is allowed in the BIOS and in the system.
 

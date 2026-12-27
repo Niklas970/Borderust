@@ -1,13 +1,15 @@
 //! One paired computer in the window: its state and its own settings.
 
 use borderust_core::{
-    config::{Feel, Peer},
+    VERSION,
+    config::{Feel, Peer, Shortcut, Swap},
     identity::Fingerprint,
     protocol::Edge,
     screen::{Passage, Rect, Screen},
     session::Command,
     share::{Computer, LinkState, Transfer},
     tr,
+    update::newer,
 };
 use iced::{
     Alignment, Element,
@@ -58,6 +60,14 @@ pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message>
         let command = Message::Send(Command::Wake(who));
         line = line.push(small_button(tr!("Aufwecken", "Wake up"), command));
     }
+    let is_older = |version: &String| newer(VERSION, version);
+    if computer.version.as_ref().is_some_and(is_older) {
+        let command = Message::Send(Command::UpdateOthers);
+        line = line.push(small_button(tr!("Aktualisieren", "Update"), command));
+    } else if computer.state == LinkState::Linked && computer.transfer.is_none() {
+        let choose = Message::ChooseFiles(who);
+        line = line.push(small_button(tr!("Dateien senden", "Send files"), choose));
+    }
     let open = window.open == Some(who);
     line = line.push(if open {
         small_button(tr!("Schließen", "Close"), Message::Open(None))
@@ -77,19 +87,19 @@ pub fn view<'a>(window: &Window, computer: &'a Computer) -> Element<'a, Message>
         .into()
 }
 
-/// How far the copied files are.
+/// How far the files are.
 fn files<'a>(who: Fingerprint, transfer: Transfer) -> Element<'a, Message> {
     let (done, total) = (transfer.done as f32, transfer.total as f32);
     let (sent, all) = (size(done), size(total));
     let words = if transfer.sending {
         tr!(
-            "Schickt kopierte Dateien, {sent} von {all}",
-            "Sending copied files, {sent} of {all}"
+            "Schickt Dateien, {sent} von {all}",
+            "Sending files, {sent} of {all}"
         )
     } else {
         tr!(
-            "Holt kopierte Dateien, {sent} von {all}",
-            "Receiving copied files, {sent} of {all}"
+            "Holt Dateien, {sent} von {all}",
+            "Receiving files, {sent} of {all}"
         )
     };
     let words = text(words).size(12).color(style::colors().muted);
@@ -164,7 +174,7 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
         scroll,
         settings::shortcut(
             window,
-            Some(who),
+            Shortcut::Peer(who),
             tr!("Tastenkürzel", "Keyboard shortcut"),
             tr!(
                 "Bringt die Maus direkt dorthin und zurück.",
@@ -172,13 +182,52 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
             ),
             peer.shortcut.as_ref(),
         ),
-        way(window, peer),
+        settings::list(
+            tr!("Tasten tauschen", "Swap keys"),
+            tr!(
+                "Gilt für diese Tastatur auf dem anderen Rechner.",
+                "For this keyboard on the other computer."
+            ),
+            swaps(),
+            &feel.swap,
+            move |swap| Message::Send(Command::Feel(who, Feel { swap, ..feel })),
+        ),
     ]
     .spacing(12);
+    if window.config.settings.clipboard {
+        body = body.push(settings::switch(
+            tr!("Zwischenablage teilen", "Share the clipboard"),
+            tr!(
+                "Ausgeschaltet geht nichts Kopiertes hin oder her.",
+                "While off, nothing copied goes there or comes back."
+            ),
+            peer.clipboard,
+            move |on| Message::Send(Command::ShareClipboard(who, on)),
+        ));
+    }
+    body = body.push(way(window, peer));
     if let Some(passage) = peer.passage {
         body = body.push(part(who, peer.edge, passage));
     }
     body.push(end).into()
+}
+
+fn swaps() -> Vec<Choice<Swap>> {
+    let choice = |value, label| Choice { value, label };
+    let caps = tr!("Feststelltaste und Strg", "Caps Lock and Ctrl");
+    vec![
+        choice(Swap::None, tr!("Keine", "None")),
+        choice(
+            Swap::AltMeta,
+            tr!("Alt und Windows/Meta", "Alt and Windows/Meta"),
+        ),
+        choice(
+            Swap::CtrlMeta,
+            tr!("Strg und Windows/Meta", "Ctrl and Windows/Meta"),
+        ),
+        choice(Swap::CtrlAlt, tr!("Strg und Alt", "Ctrl and Alt")),
+        choice(Swap::CapsCtrl, caps),
+    ]
 }
 
 /// Which monitor leads to the computer.

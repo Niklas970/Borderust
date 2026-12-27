@@ -508,6 +508,7 @@ mod tests {
         Overview {
             monitors: vec![monitor(0, 1920, 1080)],
             place: Place::Home,
+            stay: false,
             computers: edges.iter().map(computer).collect(),
         }
     }

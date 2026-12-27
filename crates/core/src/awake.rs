@@ -1,7 +1,11 @@
 //! Knows whether somebody uses this computer, and keeps it awake while
 //! somebody uses another one.
 
-use std::{sync::OnceLock, thread, time::Duration};
+use std::{
+    sync::OnceLock,
+    thread,
+    time::{Duration, SystemTime},
+};
 
 use tokio::{
     sync::{
@@ -36,6 +40,21 @@ pub fn active() -> watch::Receiver<bool> {
         active
     };
     ACTIVE.get_or_init(start).clone()
+}
+
+/// Longer than any clock drifts or any computer hesitates.
+const SLEPT: Duration = Duration::from_secs(5);
+
+/// Resolves once this computer has slept. Then the clock on the wall has moved
+/// further than the program has waited.
+pub async fn after_sleep() {
+    loop {
+        let before = SystemTime::now();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if before.elapsed().is_ok_and(|passed| passed > SLEPT) {
+            return;
+        }
+    }
 }
 
 /// Every message keeps this computer awake for a while.

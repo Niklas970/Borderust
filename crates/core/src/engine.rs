@@ -49,6 +49,8 @@ enum State {
         pointer: Point,
         buttons: Vec<Button>,
         keys: Vec<Key>,
+        /// The edge is a wall.
+        stay: bool,
     },
 }
 
@@ -58,6 +60,8 @@ pub struct Engine {
     linked: Vec<Edge>,
     last_turn: u32,
     state: State,
+    /// The own mouse stays where it is.
+    stay: bool,
     /// Of the own mouse on the peers. The usual one for those not listed.
     pub feels: Vec<(Edge, Feel)>,
 }
@@ -70,6 +74,7 @@ impl Engine {
             linked: vec![],
             last_turn: 0,
             state: State::Local,
+            stay: false,
             feels: vec![],
         }
     }
@@ -80,6 +85,11 @@ impl Engine {
             State::Visiting { edge, .. } => Place::Away(edge),
             State::Visited { edge, .. } => Place::Visited(edge),
         }
+    }
+
+    /// Whether the user keeps the own mouse where it is.
+    pub fn stays(&self) -> bool {
+        self.stay
     }
 
     pub fn screen(&self) -> &Screen {
@@ -127,7 +137,21 @@ impl Engine {
             self.last_turn = self.last_turn.wrapping_add(1);
             let turn = self.last_turn;
             self.state = State::Visiting { edge, turn };
-            return vec![Output::Send(edge, Message::Enter { turn, position })];
+            let mut outputs = vec![Output::Send(edge, Message::Enter { turn, position })];
+            // Only a shortcut brings the mouse here now.
+            if self.stay {
+                outputs.push(Output::Send(edge, Message::Stay { on: true }));
+            }
+            return outputs;
+        }
+        if let CaptureEvent::Stay = event {
+            self.stay = !self.stay;
+            return match self.state {
+                State::Visiting { edge, .. } => {
+                    vec![Output::Send(edge, Message::Stay { on: self.stay })]
+                }
+                _ => vec![],
+            };
         }
         let State::Visiting { edge, turn } = self.state else {
             // Leftovers from a visit that just ended.
@@ -141,7 +165,10 @@ impl Engine {
                 return vec![Output::SendMotion(edge, Motion { turn, dx, dy })];
             }
             CaptureEvent::Button { button, pressed } => Message::Button { button, pressed },
-            CaptureEvent::Key { key, pressed } => Message::Key { key, pressed },
+            CaptureEvent::Key { key, pressed } => Message::Key {
+                key: feel.swap.apply(key),
+                pressed,
+            },
             CaptureEvent::Scroll { x, y } if feel.invert_scroll => Message::Scroll {
                 x: x.saturating_neg(),
                 y: y.saturating_neg(),
@@ -151,7 +178,9 @@ impl Engine {
                 self.state = State::Local;
                 Message::Leave { turn }
             }
-            CaptureEvent::Crossed { .. } | CaptureEvent::ScreenChanged(_) => return vec![],
+            CaptureEvent::Crossed { .. } | CaptureEvent::ScreenChanged(_) | CaptureEvent::Stay => {
+                return vec![];
+            }
         };
         vec![Output::Send(edge, message)]
     }
@@ -185,6 +214,14 @@ impl Engine {
                 }
                 _ => vec![],
             },
+            Message::Stay { on } => {
+                if let State::Visited { edge, stay, .. } = &mut self.state
+                    && *edge == from
+                {
+                    *stay = on;
+                }
+                vec![]
+            }
             Message::Scroll { x, y } if self.place() == Place::Visited(from) => {
                 vec![Output::Device(DeviceCommand::Scroll { x, y })]
             }
@@ -213,6 +250,7 @@ impl Engine {
             pointer,
             buttons: vec![],
             keys: vec![],
+            stay: false,
         };
         outputs.push(Output::Device(DeviceCommand::MoveTo(pointer)));
         outputs
@@ -224,6 +262,7 @@ impl Engine {
             turn,
             pointer,
             buttons,
+            stay,
             ..
         } = &mut self.state
         else {
@@ -239,7 +278,8 @@ impl Engine {
         };
         // While dragging, the edge is a wall. A button must never be pressed on
         // one computer and released on the other.
-        if buttons.is_empty()
+        if !*stay
+            && buttons.is_empty()
             && let Some(position) = self.screen.crossing(*pointer, target, from, MARGIN)
         {
             let turn = *turn;
@@ -308,6 +348,7 @@ fn release(at: Option<Point>) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Swap;
     use crate::screen::Rect;
 
     fn engine(peers: &[Edge]) -> Engine {
@@ -401,6 +442,7 @@ mod tests {
         let feel = Feel {
             speed,
             invert_scroll,
+            swap: Swap::AltMeta,
         };
         a.feels = vec![(Edge::Left, Feel::default()), (Edge::Right, feel)];
         a.handle(cross(Edge::Right));
@@ -414,6 +456,46 @@ mod tests {
         let scrolled = a.handle(Input::Capture(CaptureEvent::Scroll { x: 0, y: 120 }));
         let expected = Message::Scroll { x: 0, y: -120 };
         assert_eq!(scrolled, [Output::Send(Edge::Right, expected)]);
+        // Alt arrives as Meta and the other way round, the rest as it is.
+        for (code, expected) in [(56, 125), (125, 56), (100, 100), (30, 30)] {
+            let pressed = true;
+            let key = Key(code);
+            let typed = a.handle(Input::Capture(CaptureEvent::Key { key, pressed }));
+            let key = Key(expected);
+            let expected = Message::Key { key, pressed };
+            assert_eq!(typed, [Output::Send(Edge::Right, expected)]);
+        }
+    }
+
+    #[test]
+    fn a_kept_mouse_does_not_come_back_through_the_edge() {
+        let (mut a, mut b) = pair();
+        let stay = || Input::Capture(CaptureEvent::Stay);
+        let push = |dx| Input::Capture(CaptureEvent::Motion { dx, dy: 0.0 });
+        deliver(a.handle(cross(Edge::Right)), &mut b, Edge::Left);
+        deliver(a.handle(stay()), &mut b, Edge::Left);
+        assert!(a.stays());
+        deliver(a.handle(push(-200.0)), &mut b, Edge::Left);
+        assert_eq!(b.place(), Place::Visited(Edge::Left));
+        // Also after a shortcut has brought it home and there again.
+        deliver(
+            a.handle(Input::Capture(CaptureEvent::Stopped)),
+            &mut b,
+            Edge::Left,
+        );
+        deliver(a.handle(cross(Edge::Right)), &mut b, Edge::Left);
+        deliver(a.handle(push(-200.0)), &mut b, Edge::Left);
+        assert_eq!(b.place(), Place::Visited(Edge::Left));
+
+        deliver(a.handle(stay()), &mut b, Edge::Left);
+        assert!(!a.stays());
+        let back = a.handle(push(-200.0));
+        let back = back.into_iter().flat_map(|output| match output {
+            Output::SendMotion(_, motion) => b.handle(Input::Motion(Edge::Left, motion)),
+            _ => vec![],
+        });
+        deliver(back.collect(), &mut a, Edge::Right);
+        assert_eq!((a.place(), b.place()), (Place::Home, Place::Home));
     }
 
     #[test]

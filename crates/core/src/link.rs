@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream, TransportConfig};
 use rustls::pki_types::CertificateDer;
-use tokio::task::JoinSet;
+use tokio::{sync::Notify, task::JoinSet};
 
 use crate::{
     identity::{Fingerprint, Identity},
@@ -29,7 +29,10 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Trying again cannot fix this, so callers should give up and say so.
 #[derive(Debug)]
-pub struct VersionMismatch;
+pub struct VersionMismatch {
+    /// Where the peer answered.
+    pub at: SocketAddrV4,
+}
 
 impl fmt::Display for VersionMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -141,8 +144,8 @@ fn transport() -> Result<Arc<TransportConfig>> {
         .max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_concurrent_bidi_streams(1u32.into())
-        // For the clipboard.
-        .max_concurrent_uni_streams(2u32.into());
+        // For the clipboard and for files sent directly.
+        .max_concurrent_uni_streams(3u32.into());
     Ok(Arc::new(config))
 }
 
@@ -152,6 +155,8 @@ fn transport() -> Result<Arc<TransportConfig>> {
 pub struct Port {
     endpoint: Endpoint,
     client: quinn::ClientConfig,
+    /// A trusted peer with another version asks this computer to update.
+    update_wanted: Arc<Notify>,
 }
 
 impl Port {
@@ -178,7 +183,11 @@ impl Port {
                 };
                 anyhow::Error::new(error).context(text)
             })?;
-        Ok(Self { endpoint, client })
+        Ok(Self {
+            endpoint,
+            client,
+            update_wanted: Arc::default(),
+        })
     }
 
     pub fn number(&self) -> Result<u16> {
@@ -193,7 +202,7 @@ impl Port {
             tokio::select! {
                 incoming = self.endpoint.accept() => {
                     let incoming = incoming.context("Netzwerk-Port geschlossen")?;
-                    attempts.spawn(accept(incoming));
+                    attempts.spawn(accept(incoming, self.update_wanted.clone()));
                 }
                 Some(Ok(Ok(link))) = attempts.join_next() => return Ok(link),
             }
@@ -213,9 +222,33 @@ impl Port {
             })?;
         within_hello_timeout(async {
             let (send, receive) = connection.open_bi().await?;
-            greet(connection.clone(), send, receive).await
+            match greet(connection.clone(), send, receive).await? {
+                Greeting::Link(link) => Ok(*link),
+                Greeting::OtherVersion(at, _) => Err(VersionMismatch { at }.into()),
+            }
         })
         .await
+    }
+
+    /// Asks a peer that runs another version to update.
+    pub async fn ask_for_update(&self, addr: SocketAddrV4) -> Result<()> {
+        let connection = self
+            .endpoint
+            .connect_with(self.client.clone(), addr.into(), "borderust")?
+            .await?;
+        let (send, _receive) = connection.open_bi().await?;
+        let mut sender = Sender(send);
+        sender.send(&hello()).await?;
+        sender.send(&Message::Update).await?;
+        sender.finish().await;
+        connection.close(0u32.into(), b"");
+        Ok(())
+    }
+
+    /// Waits until a peer that runs another version asks for an update. Only
+    /// means something while [`Port::accept`] is waiting, too.
+    pub async fn update_wanted(&self) {
+        self.update_wanted.notified().await;
     }
 
     /// Tells the peer that this computer is leaving.
@@ -225,13 +258,34 @@ impl Port {
     }
 }
 
-async fn accept(incoming: Incoming) -> Result<Link> {
+async fn accept(incoming: Incoming, update_wanted: Arc<Notify>) -> Result<Link> {
     let connection = incoming.await?;
     within_hello_timeout(async {
         let (send, receive) = connection.accept_bi().await?;
-        greet(connection.clone(), send, receive).await
+        match greet(connection.clone(), send, receive).await? {
+            Greeting::Link(link) => Ok(*link),
+            Greeting::OtherVersion(at, mut receiver) => {
+                // Whoever only wanted a link hangs up now.
+                if receiver.receive().await? == Message::Update {
+                    update_wanted.notify_one();
+                }
+                Err(VersionMismatch { at }.into())
+            }
+        }
     })
     .await
+}
+
+enum Greeting {
+    Link(Box<Link>),
+    OtherVersion(SocketAddrV4, Receiver),
+}
+
+fn hello() -> Message {
+    Message::Hello {
+        version: PROTOCOL_VERSION,
+        name: host_name(),
+    }
 }
 
 async fn within_hello_timeout(greeting: impl Future<Output = Result<Link>>) -> Result<Link> {
@@ -241,29 +295,24 @@ async fn within_hello_timeout(greeting: impl Future<Output = Result<Link>>) -> R
     }
 }
 
-async fn greet(connection: Connection, send: SendStream, receive: RecvStream) -> Result<Link> {
+async fn greet(connection: Connection, send: SendStream, receive: RecvStream) -> Result<Greeting> {
     let (mut sender, mut receiver) = (Sender(send), Receiver(receive));
-    sender
-        .send(&Message::Hello {
-            version: PROTOCOL_VERSION,
-            name: host_name(),
-        })
-        .await?;
+    sender.send(&hello()).await?;
     let Message::Hello { version, name } = receiver.receive().await? else {
         bail!("peer did not introduce itself");
     };
+    let SocketAddr::V4(address) = connection.remote_address() else {
+        bail!("IPv6 is not supported yet");
+    };
     if version != PROTOCOL_VERSION {
-        return Err(VersionMismatch.into());
+        return Ok(Greeting::OtherVersion(address, receiver));
     }
     let peer = connection
         .peer_identity()
         .and_then(|identity| identity.downcast::<Vec<CertificateDer>>().ok())
         .and_then(|certs| certs.first().map(Fingerprint::of))
         .context("peer did not identify itself")?;
-    let SocketAddr::V4(address) = connection.remote_address() else {
-        bail!("IPv6 is not supported yet");
-    };
-    Ok(Link {
+    Ok(Greeting::Link(Box::new(Link {
         peer,
         address,
         // The name ends up in a terminal, so it must not carry control codes.
@@ -271,7 +320,7 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
         sender,
         receiver,
         channel: Channel(connection),
-    })
+    })))
 }
 
 pub fn host_name() -> String {
@@ -282,4 +331,50 @@ pub fn host_name() -> String {
     name.map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "unbenannt".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn another_version_can_be_asked_to_update() {
+        let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let only = |who: &Identity| Trust::Only([who.fingerprint()].into());
+        let old = Port::open(0, &a, only(&b)).unwrap();
+        let new = Port::open(0, &b, only(&a)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, old.number().unwrap());
+
+        // Says hello like a newer version would.
+        let greet = async |words: &[Message]| {
+            let connection = new
+                .endpoint
+                .connect_with(new.client.clone(), addr.into(), "borderust")
+                .unwrap()
+                .await
+                .unwrap();
+            let (send, _receive) = connection.open_bi().await.unwrap();
+            let mut sender = Sender(send);
+            for word in words {
+                sender.send(word).await.unwrap();
+            }
+            sender.finish().await;
+        };
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION + 1,
+            name: "new".into(),
+        };
+        let wait = Duration::from_millis(300);
+        tokio::select! {
+            _ = old.accept() => panic!("versions do not match"),
+            () = async {
+                greet(std::slice::from_ref(&hello)).await;
+                let asked = tokio::time::timeout(wait, old.update_wanted()).await;
+                assert!(asked.is_err(), "nobody asked");
+                greet(&[hello, Message::Update]).await;
+                let asked = tokio::time::timeout(wait * 10, old.update_wanted()).await;
+                assert!(asked.is_ok(), "nobody heard it");
+            } => {}
+        }
+    }
 }

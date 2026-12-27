@@ -5,6 +5,7 @@ use std::net::{Ipv4Addr, UdpSocket};
 use crate::{
     config::Config,
     discovery::Found,
+    firewall::{self, Help},
     share::{LinkState, Overview},
     tr,
 };
@@ -22,6 +23,8 @@ pub struct Check {
     pub outcome: Outcome,
     pub title: String,
     pub detail: String,
+    /// What the user can do about it.
+    pub help: Option<Help>,
 }
 
 impl Check {
@@ -30,6 +33,7 @@ impl Check {
             outcome,
             title,
             detail,
+            help: None,
         }
     }
 }
@@ -99,7 +103,9 @@ fn computers(facts: &Facts) -> Vec<Check> {
             .found
             .iter()
             .any(|f| f.fingerprint == peer.fingerprint);
-        let (outcome, detail) = match state(peer.fingerprint) {
+        let state = state(peer.fingerprint);
+        let is_missing = matches!(state, Some((LinkState::Waiting, _)));
+        let (outcome, detail) = match state {
             Some((LinkState::Linked, latency)) => {
                 let latency = latency.unwrap_or_default().as_millis();
                 let good = latency < 20;
@@ -145,7 +151,10 @@ fn computers(facts: &Facts) -> Vec<Check> {
                 tr!("Gerade nicht aktiv.", "Not active right now."),
             ),
         };
-        Check::new(outcome, peer.name.clone(), detail)
+        Check {
+            help: is_missing.then(|| firewall::help(facts.port)).flatten(),
+            ..Check::new(outcome, peer.name.clone(), detail)
+        }
     };
     facts.config.peers.iter().map(check).collect()
 }
@@ -232,6 +241,7 @@ mod tests {
             feel: Feel::default(),
             passage: None,
             shortcut: None,
+            clipboard: true,
         };
         let computer = |state| Computer {
             fingerprint: peer.fingerprint,
@@ -254,6 +264,7 @@ mod tests {
                 monitors: vec![],
                 place: Place::Home,
                 computers: vec![computer(state)],
+                stay: false,
             }),
             found: if found {
                 vec![Found {

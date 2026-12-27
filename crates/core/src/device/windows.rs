@@ -37,7 +37,7 @@ use windows_sys::{
     w,
 };
 
-use super::{CaptureEvent, DeviceCommand, Mouse, Watch};
+use super::{Action, CaptureEvent, DeviceCommand, Mouse, Watch};
 use crate::{
     journal::{self, Station},
     keys::{self, Held},
@@ -406,8 +406,14 @@ impl Hook {
                 return true;
             }
             let shortcut = watch.shortcut(&self.held.borrow(), key);
-            if let Some(edge) = shortcut {
-                self.switch(&watch, edge);
+            match shortcut {
+                Some(Action::Switch(edge)) => self.switch(&watch, edge),
+                Some(Action::Stay) => {
+                    let _ = self.events.send(CaptureEvent::Stay);
+                }
+                None => {}
+            }
+            if shortcut.is_some() {
                 return true;
             }
         }
@@ -506,7 +512,7 @@ impl Hook {
         let Some((edge, position)) = crossing else {
             return false;
         };
-        if !self.held.borrow().has(watch.hold_key) {
+        if watch.stay || !self.held.borrow().has(watch.hold_key) {
             return false;
         }
         if !self.pushed_long_enough(edge, watch.delay) || (watch.fullscreen_lock && is_fullscreen())
@@ -778,6 +784,14 @@ fn normalize(pixel: i32, size: i32) -> i32 {
 }
 
 fn press(button: Button, pressed: bool) -> bool {
+    // SAFETY: plain function call without pointers.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    // Windows swaps them once more, as for a real mouse.
+    let button = match button {
+        Button::Left if swapped => Button::Right,
+        Button::Right if swapped => Button::Left,
+        button => button,
+    };
     let (down, up, data) = match button {
         Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
         Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
@@ -880,6 +894,70 @@ mod tests {
             ..Default::default()
         };
         touch(INPUT_0 { ki }, INPUT_KEYBOARD);
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the real mouse"]
+    async fn the_real_buttons_stay_what_they_are_when_swapped() {
+        let is_down = |button: u16| {
+            // SAFETY: plain function call without pointers.
+            unsafe { GetAsyncKeyState(button.into()) < 0 }
+        };
+        struct Swapped;
+        impl Drop for Swapped {
+            fn drop(&mut self) {
+                // SAFETY: plain function call without pointers.
+                unsafe { SwapMouseButton(0) };
+            }
+        }
+        let mut mouse = open(Watch {
+            edges: vec![Edge::Right],
+            fullscreen_lock: false,
+            ..Watch::new(&Config::default())
+        })
+        .unwrap();
+        // SAFETY: plain function call without pointers.
+        unsafe { SwapMouseButton(1) };
+        let _swapped = Swapped;
+
+        // The peer clicks here. Windows reports the real button, not its
+        // meaning.
+        for (button, real) in [(Button::Left, VK_RBUTTON), (Button::Right, VK_LBUTTON)] {
+            for pressed in [true, false] {
+                let command = DeviceCommand::Button { button, pressed };
+                mouse.commands.send(command).unwrap();
+                pause(100).await;
+                assert_eq!(is_down(real), pressed, "{button:?}");
+            }
+        }
+
+        // The other direction: the right button is the one that selects.
+        let start = pixel(mouse.screen.entry(Edge::Right, 0.5));
+        // SAFETY: plain function call without pointers.
+        unsafe { SetCursorPos(start.x, start.y) };
+        for _ in 0..5 {
+            push(20);
+            pause(20).await;
+        }
+        for dw_flags in [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] {
+            let mi = MOUSEINPUT {
+                dwFlags: dw_flags,
+                dwExtraInfo: TEST_MARK,
+                ..Default::default()
+            };
+            touch(INPUT_0 { mi }, INPUT_MOUSE);
+            pause(50).await;
+        }
+        let mut heard = vec![];
+        while let Ok(event) = mouse.events.try_recv() {
+            if let CaptureEvent::Button { button, .. } = event {
+                heard.push(button);
+            }
+        }
+        let release = DeviceCommand::Release { at: None };
+        mouse.commands.send(release).unwrap();
+        pause(100).await;
+        assert_eq!(heard, [Button::Left, Button::Left]);
     }
 
     async fn pause(milliseconds: u64) {

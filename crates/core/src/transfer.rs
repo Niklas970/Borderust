@@ -30,6 +30,8 @@ enum Header {
     Image(u64),
     /// How many entries, and the size of all files together.
     Files(u32, u64),
+    /// The same, but sent on purpose and not for the clipboard.
+    Sent(u32, u64),
 }
 
 /// Comes before each file. Paths start at the copied file or folder and are
@@ -89,7 +91,8 @@ pub async fn send(
             stream.finish()?;
         }
         Content::Files(paths) => {
-            let sent = send_files(channel, paths.clone(), limit, progress).await;
+            let paths = paths.clone();
+            let sent = send_files(channel, paths, Header::Files, limit, progress).await;
             progress.start(0);
             sent?;
         }
@@ -97,14 +100,26 @@ pub async fn send(
     Ok(())
 }
 
+/// Sends files that go to the disk of the peer and leave its clipboard alone.
+pub async fn send_directly(
+    channel: &Channel,
+    paths: Vec<PathBuf>,
+    progress: &Progress,
+) -> Result<()> {
+    let sent = send_files(channel, paths, Header::Sent, u64::MAX, progress).await;
+    progress.start(0);
+    sent
+}
+
 async fn send_files(
     channel: &Channel,
     paths: Vec<PathBuf>,
+    header: fn(u32, u64) -> Header,
     limit: u64,
     progress: &Progress,
 ) -> Result<()> {
     let (list, total) = tokio::task::spawn_blocking(move || list(&paths, limit)).await??;
-    let header = Header::Files(list.len().try_into()?, total);
+    let header = header(list.len().try_into()?, total);
     let mut stream = open(channel, &header).await?;
     progress.start(total);
     for (path, entry) in list {
@@ -212,24 +227,41 @@ async fn read_part<T: for<'a> Deserialize<'a>>(stream: &mut RecvStream) -> Resul
     protocol::decode(&bytes)
 }
 
-/// Waits for the next piece. Files end up in a new folder inside `folder`.
-/// The outer error means that the link is gone.
-pub async fn receive(
-    channel: &Channel,
-    folder: &Path,
-    progress: &Progress,
-) -> Result<Result<Content>> {
-    let stream = channel.0.accept_uni().await?;
-    let content = tokio::select! {
-        content = read(stream, folder, progress) => content,
-        () = progress.cancel.notified() => Err(anyhow::anyhow!("receiving was cancelled")),
-    };
-    progress.start(0);
-    Ok(content)
+/// A piece whose content is still to come. The sender stops when it is dropped.
+pub struct Incoming {
+    stream: RecvStream,
+    header: Header,
 }
 
-async fn read(mut stream: RecvStream, folder: &Path, progress: &Progress) -> Result<Content> {
-    match read_part(&mut stream).await? {
+/// Waits for the next piece. The outer error means that the link is gone.
+pub async fn next(channel: &Channel) -> Result<Result<Incoming>> {
+    let mut stream = channel.0.accept_uni().await?;
+    let header = read_part(&mut stream).await;
+    Ok(header.map(|header| Incoming { stream, header }))
+}
+
+impl Incoming {
+    /// Not meant for the clipboard.
+    pub fn is_direct(&self) -> bool {
+        matches!(self.header, Header::Sent(..))
+    }
+
+    /// What was copied on the peer. Files end up in a new folder inside
+    /// `folder`. What was sent directly ends up in `folder` itself, next to
+    /// what is there already.
+    pub async fn read(self, folder: &Path, progress: &Progress) -> Result<Content> {
+        let content = tokio::select! {
+            content = read(self, folder, progress) => content,
+            () = progress.cancel.notified() => Err(anyhow::anyhow!("receiving was cancelled")),
+        };
+        progress.start(0);
+        content
+    }
+}
+
+async fn read(incoming: Incoming, folder: &Path, progress: &Progress) -> Result<Content> {
+    let Incoming { mut stream, header } = incoming;
+    match header {
         Header::Text(size) => {
             let bytes = read_bytes(&mut stream, size, MAX_TEXT).await?;
             Ok(Content::Text(String::from_utf8(bytes)?))
@@ -248,7 +280,67 @@ async fn read(mut stream: RecvStream, folder: &Path, progress: &Progress) -> Res
             place.0 = None;
             Ok(Content::Files(paths))
         }
+        Header::Sent(count, total) => {
+            fs::create_dir_all(folder).await?;
+            let unfinished = unfinished_folder(folder).await?;
+            // What is left of it is never needed.
+            let _place = Place(Some(unfinished.clone()));
+            progress.start(total);
+            let paths = read_files(&mut stream, count, total, &unfinished, progress).await?;
+            let mut placed = vec![];
+            for path in paths {
+                placed.push(move_into(&path, folder).await?);
+            }
+            Ok(Content::Files(placed))
+        }
     }
+}
+
+/// Files that are still arriving, so that nobody opens half of one.
+const UNFINISHED: &str = ".borderust-";
+
+async fn unfinished_folder(parent: &Path) -> Result<PathBuf> {
+    for number in 1..100 {
+        let folder = parent.join(format!("{UNFINISHED}{number}"));
+        match fs::create_dir(&folder).await {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!("too many folders")
+}
+
+/// Removes what an earlier run did not finish.
+pub fn clean_unfinished(folder: &Path) {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for entry in entries {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix(UNFINISHED));
+        if number.is_some_and(|number| number.parse::<u8>().is_ok()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Never replaces what is there: `a.txt` becomes `a (2).txt`.
+async fn move_into(path: &Path, folder: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("no name")?;
+    let mut target = folder.join(name);
+    let (stem, extension) = if path.is_dir() {
+        (path.file_name(), None)
+    } else {
+        (path.file_stem(), path.extension())
+    };
+    let stem = stem.context("no name")?.to_string_lossy();
+    let extension = extension.map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let mut number = 2;
+    while fs::symlink_metadata(&target).await.is_ok() {
+        target = folder.join(format!("{stem} ({number}){extension}"));
+        number += 1;
+    }
+    fs::rename(path, &target).await?;
+    Ok(target)
 }
 
 /// Removes an unfinished copy.
