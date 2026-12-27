@@ -679,6 +679,8 @@ struct Control {
     events: EiConvertEventStream,
     pointer: Option<Device>,
     keyboard: Option<Device>,
+    keys: Kept<Key>,
+    buttons: Kept<Button>,
     sequence: u32,
     started: Instant,
 }
@@ -715,6 +717,8 @@ impl Control {
             events,
             pointer: None,
             keyboard: None,
+            keys: Kept::default(),
+            buttons: Kept::default(),
             sequence: 0,
             started: Instant::now(),
         };
@@ -764,9 +768,15 @@ impl Control {
                     .start_emulating(event.serial, self.sequence);
                 if keyboard {
                     self.keyboard = Some(event.device.clone());
+                    for (key, pressed) in self.keys.catch_up() {
+                        self.execute(&DeviceCommand::Key { key, pressed })?;
+                    }
                 }
                 if pointer {
                     self.pointer = Some(event.device);
+                    for (button, pressed) in self.buttons.catch_up() {
+                        self.execute(&DeviceCommand::Button { button, pressed })?;
+                    }
                 }
             }
             EiEvent::DevicePaused(event) => self.forget(&event.device),
@@ -793,8 +803,18 @@ impl Control {
         }
     }
 
-    fn execute(&self, command: &DeviceCommand) -> Result<()> {
-        // Briefly missing while monitors are being rearranged.
+    fn execute(&mut self, command: &DeviceCommand) -> Result<()> {
+        match command {
+            DeviceCommand::Key { key, pressed } => {
+                self.keys.update(*key, *pressed, self.keyboard.is_some());
+            }
+            DeviceCommand::Button { button, pressed } => {
+                self.buttons
+                    .update(*button, *pressed, self.pointer.is_some());
+            }
+            _ => {}
+        }
+        // Briefly missing while monitors or the keyboard layout change.
         let device = match command {
             DeviceCommand::Key { .. } => &self.keyboard,
             _ => &self.pointer,
@@ -847,6 +867,48 @@ impl Control {
     }
 }
 
+/// What is held down, across a change of the device. When the keyboard layout
+/// or the monitors change, KDE replaces the device, but still counts everything
+/// as held. The new one ignores the release of what it never saw pressed, so
+/// the key would repeat forever.
+struct Kept<T> {
+    /// By the peer.
+    held: Vec<T>,
+    /// As far as the desktop knows.
+    known: Vec<T>,
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            held: vec![],
+            known: vec![],
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> Kept<T> {
+    fn update(&mut self, item: T, pressed: bool, delivered: bool) {
+        let lists = [Some(&mut self.held), delivered.then_some(&mut self.known)];
+        for list in lists.into_iter().flatten() {
+            list.retain(|other| *other != item);
+            if pressed {
+                list.push(item);
+            }
+        }
+    }
+
+    /// What a new device has to hear: everything held is pressed again, and
+    /// what was released in the meantime is released.
+    fn catch_up(&self) -> Vec<(T, bool)> {
+        let is_new = |item: &&T| !self.known.contains(item);
+        let pressed = self.known.iter().chain(self.held.iter().filter(is_new));
+        let released = self.known.iter().filter(|item| !self.held.contains(item));
+        let pressed = pressed.map(|item| (*item, true));
+        pressed.chain(released.map(|item| (*item, false))).collect()
+    }
+}
+
 /// Lets the desktop recognize an earlier permission.
 struct Token(PathBuf);
 
@@ -894,5 +956,24 @@ mod tests {
         assert_eq!(barrier_line(Edge::Right), (2020, 50, 2020, 1129));
         assert_eq!(barrier_line(Edge::Top), (100, 50, 2019, 50));
         assert_eq!(barrier_line(Edge::Bottom), (100, 1130, 2019, 1130));
+    }
+
+    #[test]
+    fn a_new_device_learns_what_is_held() {
+        let mut keys = Kept::default();
+        let [shift, a, b, c] = [42, 30, 48, 46].map(Key);
+        keys.update(shift, true, true);
+        keys.update(a, true, true);
+        keys.update(b, true, true);
+        keys.update(b, false, true);
+        // The old device is gone.
+        keys.update(a, false, false);
+        keys.update(c, true, false);
+        let expected = [(shift, true), (a, true), (c, true), (a, false)];
+        assert_eq!(keys.catch_up(), expected);
+        for (key, pressed) in expected {
+            keys.update(key, pressed, true);
+        }
+        assert_eq!(keys.catch_up(), [(shift, true), (c, true)]);
     }
 }
