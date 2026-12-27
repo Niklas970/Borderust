@@ -1,28 +1,44 @@
 //! Connects mouse, keyboard and clipboard, the handover logic and the network.
 
-use std::{net::SocketAddrV4, path::PathBuf, time::Duration};
+use std::{
+    net::SocketAddrV4,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Result, bail};
 use tokio::{
-    sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender, unbounded_channel},
-    task::JoinHandle,
-    time::{MissedTickBehavior, interval},
+    sync::{
+        mpsc::{Receiver, UnboundedReceiver, UnboundedSender, unbounded_channel},
+        watch,
+    },
+    task::{AbortHandle, JoinHandle},
+    time::{MissedTickBehavior, interval, sleep},
 };
 
 use crate::{
-    clipboard::{Clipboard, Mark},
+    VERSION, awake,
+    clipboard::{Clipboard, Content, Mark},
     config::{Config, Settings},
     device::{CaptureEvent, DeviceCommand, Mouse, Watch},
+    discovery,
     engine::{Engine, Input, Output, Place},
     identity::Fingerprint,
+    journal::{self, Station},
     link::{Channel, Link, Receiver as LinkReceiver, Sender},
     lock,
     meeting::Arrival,
     protocol::{Edge, Message, Motion},
     screen::Rect,
-    tr, transfer,
+    tr,
+    transfer::{self, Progress},
 };
 
+/// While files are on their way.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
+/// Smaller transfers are over before anyone could read about them.
+const WORTH_SHOWING: u64 = 16 << 20;
 const LATENCY_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +60,10 @@ pub struct Computer {
     pub monitors: Vec<Rect>,
     pub latency: Option<Duration>,
     pub can_wake: bool,
+    /// Files on their way to or from it.
+    pub transfer: Option<Transfer>,
+    /// Of the program there, if it differs from this one.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +109,31 @@ pub enum Event {
     Arrange(Fingerprint, Edge),
     /// The peer was seen at this address.
     Seen(Fingerprint, SocketAddrV4),
+    /// A peer asks this computer to update.
+    Update,
+    /// Files from a peer are in the clipboard.
+    FilesArrived,
+    /// Why something copied did not reach the peer.
+    NotSent(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transfer {
+    /// To the peer.
+    pub sending: bool,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// What the rest of the program wants while the mouse is shared.
+#[derive(Debug)]
+pub enum Order {
+    /// The settings have changed.
+    Configure(Config),
+    /// Asks all peers to update.
+    UpdateOthers,
+    /// Ends the transfers from and to this peer.
+    CancelTransfer(Fingerprint),
 }
 
 /// What sharing works with, apart from the mouse and the links.
@@ -97,6 +142,14 @@ pub struct Tools {
     pub clipboard: Option<Clipboard>,
     /// Reports when this computer gets locked.
     pub locked: UnboundedReceiver<()>,
+    /// Whether somebody uses this computer.
+    pub active: watch::Receiver<bool>,
+    /// How dark the screens of this computer are, in percent.
+    pub dim: watch::Sender<u8>,
+    /// Somebody uses this computer although it is dark.
+    pub used: UnboundedReceiver<()>,
+    /// Keeps this computer awake for a while.
+    pub keep_awake: UnboundedSender<()>,
     /// For files that arrive with the clipboard.
     pub folder: PathBuf,
 }
@@ -104,8 +157,12 @@ pub struct Tools {
 enum News {
     Message(Message),
     Motion(Motion),
-    /// The peer's clipboard is now ours as well.
+    /// Something new in the own clipboard.
+    Copied(Mark, Content),
+    /// The peer's clipboard is now ours as well, or the other way round.
     Clipboard(Mark),
+    FilesArrived(Mark),
+    NotSent(Mark, String),
     Lost,
 }
 
@@ -117,13 +174,37 @@ struct Active {
     monitors: Vec<Rect>,
     /// What both clipboards held last.
     mark: Option<Mark>,
+    /// What is on its way to the peer.
+    sending: Option<(Mark, AbortHandle)>,
+    outgoing: Arc<Progress>,
+    incoming: Arc<Progress>,
+    version: Option<String>,
     tasks: Vec<JoinHandle<()>>,
+}
+
+impl Active {
+    fn transfer(&self) -> Option<Transfer> {
+        let transfer = |sending, progress: &Progress| {
+            let (done, total) = progress
+                .now()
+                .filter(|(_, total)| *total >= WORTH_SHOWING)?;
+            Some(Transfer {
+                sending,
+                done,
+                total,
+            })
+        };
+        transfer(false, &self.incoming).or_else(|| transfer(true, &self.outgoing))
+    }
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
         self.channel.close();
         for task in &self.tasks {
+            task.abort();
+        }
+        if let Some((_, task)) = &self.sending {
             task.abort();
         }
     }
@@ -154,18 +235,23 @@ async fn read_clipboard(
     channel: Channel,
     clipboard: Clipboard,
     folder: PathBuf,
+    progress: Arc<Progress>,
     inbox: Inbox,
 ) {
-    while let Ok(received) = transfer::receive(&channel, &folder).await {
+    while let Ok(received) = transfer::receive(&channel, &folder, &progress).await {
         let content = match received {
             Ok(content) => content,
             Err(error) => {
-                eprintln!("{error:#}");
+                journal::note(format!("{error:#}"));
                 continue;
             }
         };
+        let news = match content {
+            Content::Files(_) => News::FilesArrived,
+            _ => News::Clipboard,
+        };
         if let Some(mark) = clipboard.write(content).await
-            && inbox.send((id, News::Clipboard(mark))).is_err()
+            && inbox.send((id, news(mark))).is_err()
         {
             return;
         }
@@ -178,26 +264,37 @@ struct Share<W> {
     config: Config,
     tools: Tools,
     links: Vec<Active>,
-    outdated: Vec<Fingerprint>,
+    /// They run another version, maybe a known one.
+    outdated: Vec<(Fingerprint, Option<String>)>,
     inbox: Inbox,
     watcher: W,
     last: Option<Overview>,
+    /// The mouse went from here to another computer.
+    elsewhere: bool,
+    /// The last use of the mouse that came through the capture. While it is
+    /// away, the desktop may not count it.
+    used: Option<Instant>,
+    /// When the others last heard that somebody uses this computer.
+    told_active: Option<Instant>,
 }
 
 /// Shares the mouse until `arrivals` closes, or until the access to it is
-/// lost, which is an error. `configs` delivers every change of the settings.
+/// lost, which is an error. `orders` come from the rest of the
+/// program.
 pub async fn run(
     mut mouse: Mouse,
     mut tools: Tools,
     config: Config,
     mut arrivals: Receiver<Arrival>,
-    mut configs: UnboundedReceiver<Config>,
+    mut orders: UnboundedReceiver<Order>,
     watcher: impl FnMut(Event),
 ) -> Result<()> {
     let (inbox, mut news) = unbounded_channel();
     // The original stays here, `tools` only needs the rest.
     let (_, nothing) = unbounded_channel();
     let mut locked = std::mem::replace(&mut tools.locked, nothing);
+    let (_, nothing) = unbounded_channel();
+    let mut used = std::mem::replace(&mut tools.used, nothing);
     let mut share = Share {
         engine: Engine::new(mouse.screen),
         commands: mouse.commands,
@@ -208,6 +305,9 @@ pub async fn run(
         inbox,
         watcher,
         last: None,
+        elsewhere: false,
+        used: None,
+        told_active: None,
     };
     share.configure(config).await;
     let mut clock = interval(LATENCY_INTERVAL);
@@ -216,7 +316,13 @@ pub async fn run(
         tokio::select! {
             event = mouse.events.recv() => match event {
                 Some(event) => {
+                    if let CaptureEvent::Key { pressed, .. } = event {
+                        journal::count_key(Station::Read, pressed);
+                    }
                     let moved = matches!(event, CaptureEvent::ScreenChanged(_));
+                    if !moved {
+                        share.used = Some(Instant::now());
+                    }
                     share.handle(Input::Capture(event)).await;
                     if moved {
                         share.tell_screens().await;
@@ -230,7 +336,10 @@ pub async fn run(
             Some((id, news)) = news.recv() => share.heard(id, news).await,
             arrival = arrivals.recv() => match arrival {
                 Some(Arrival::Link(link)) => share.linked(link).await,
-                Some(Arrival::Outdated(who)) => share.outdated.push(who),
+                Some(Arrival::Outdated(who, version)) => {
+                    share.outdated.retain(|(known, _)| *known != who);
+                    share.outdated.push((who, version));
+                }
                 None => {
                     // Leaves neither a hidden mouse nor a held key behind.
                     while let Some(link) = share.links.first() {
@@ -240,14 +349,24 @@ pub async fn run(
                     return Ok(());
                 }
             },
-            Some(config) = configs.recv() => share.configure(config).await,
+            Some(order) = orders.recv() => match order {
+                Order::Configure(config) => share.configure(config).await,
+                Order::CancelTransfer(who) => share.cancel_transfer(who),
+                Order::UpdateOthers => share.send_all(&Message::Update).await,
+            },
+            // While the mouse is away, this is only its own movement.
+            Some(()) = used.recv(), if share.engine.place() == Place::Home => {
+                share.elsewhere = false;
+            }
             Some(()) = locked.recv() => {
                 if share.config.settings.lock_together {
                     share.send_all(&Message::Lock).await;
                 }
             }
-            _ = clock.tick() => {}
+            () = sleep(PROGRESS_INTERVAL), if share.is_transferring() => {}
+            _ = clock.tick() => share.tell_active().await,
         }
+        share.dim();
         share.report();
     }
 }
@@ -285,6 +404,11 @@ impl<W: FnMut(Event)> Share<W> {
         // Whoever moves on wants to paste over there what was copied here.
         let after = self.engine.place();
         match (before, after) {
+            (_, Place::Away(_)) | (Place::Visited(_), Place::Home) => self.elsewhere = true,
+            (_, Place::Visited(_)) | (Place::Away(_), Place::Home) => self.elsewhere = false,
+            (Place::Home, Place::Home) => {}
+        }
+        match (before, after) {
             (_, Place::Away(edge)) | (Place::Visited(edge), Place::Home) if before != after => {
                 self.send_clipboard(edge);
             }
@@ -299,18 +423,56 @@ impl<W: FnMut(Event)> Share<W> {
         let (Some(clipboard), Some(link), true) = (clipboard, self.link(edge), enabled) else {
             return;
         };
-        let (channel, known) = (link.channel.clone(), link.mark);
+        let sending = link.sending.as_ref().map(|(mark, _)| *mark);
+        let (id, known) = (link.channel.id(), sending.or(link.mark));
         tokio::spawn(async move {
-            let Some((mark, content)) = clipboard.read(known, files).await else {
-                return;
-            };
-            match transfer::send(&channel, &content).await {
-                Ok(()) => {
-                    let _ = inbox.send((channel.id(), News::Clipboard(mark)));
-                }
-                Err(error) => eprintln!("{error:#}"),
+            if let Some((mark, content)) = clipboard.read(known, files).await {
+                let _ = inbox.send((id, News::Copied(mark, content)));
             }
         });
+    }
+
+    /// Whatever was copied before is not worth sending any more.
+    fn send_content(&mut self, id: usize, mark: Mark, content: Content) {
+        let limit = u64::from(self.settings().largest_copy) << 20;
+        let inbox = self.inbox.clone();
+        let Some(link) = self.links.iter_mut().find(|l| l.channel.id() == id) else {
+            return;
+        };
+        match link.sending.take() {
+            Some((same, task)) if same == mark => {
+                link.sending = Some((same, task));
+                return;
+            }
+            Some((_, task)) => task.abort(),
+            None => {}
+        }
+        // The old one may still count for a moment.
+        let progress = Arc::new(Progress::default());
+        link.outgoing = progress.clone();
+        let channel = link.channel.clone();
+        let task = tokio::spawn(async move {
+            let sent = transfer::send(&channel, &content, limit, &progress).await;
+            let news = match sent {
+                Ok(()) => News::Clipboard(mark),
+                Err(error) => News::NotSent(mark, format!("{error:#}")),
+            };
+            let _ = inbox.send((id, news));
+        });
+        link.sending = Some((mark, task.abort_handle()));
+    }
+
+    fn cancel_transfer(&mut self, who: Fingerprint) {
+        let Some(link) = self.links.iter_mut().find(|l| l.who == who) else {
+            return;
+        };
+        link.incoming.cancel();
+        if let Some((mark, task)) = link.sending.take() {
+            task.abort();
+            link.outgoing = Arc::default();
+            // Only another copy starts a new transfer.
+            link.mark = Some(mark);
+        }
     }
 
     async fn heard(&mut self, id: usize, news: News) {
@@ -321,7 +483,22 @@ impl<W: FnMut(Event)> Share<W> {
         let edge = link.edge;
         match news {
             News::Lost => self.unlink(id).await,
-            News::Clipboard(mark) => link.mark = Some(mark),
+            News::Copied(mark, content) => self.send_content(id, mark, content),
+            News::Clipboard(mark) => {
+                link.sending.take_if(|(sending, _)| *sending == mark);
+                link.mark = Some(mark);
+            }
+            News::FilesArrived(mark) => {
+                link.mark = Some(mark);
+                (self.watcher)(Event::FilesArrived);
+            }
+            News::NotSent(mark, reason) => {
+                link.sending.take_if(|(sending, _)| *sending == mark);
+                // Trying the same again would fail again.
+                link.mark = Some(mark);
+                journal::note(&reason);
+                (self.watcher)(Event::NotSent(reason));
+            }
             News::Motion(motion) => self.handle(Input::Motion(edge, motion)).await,
             News::Message(Message::Screens(monitors)) => link.monitors = monitors,
             News::Message(Message::Arrange { edge: wish }) => {
@@ -330,16 +507,30 @@ impl<W: FnMut(Event)> Share<W> {
                     (self.watcher)(Event::Arrange(who, wish));
                 }
             }
+            News::Message(Message::Program { version }) => {
+                link.version = discovery::plain_version(&version).filter(|v| v != VERSION);
+            }
+            News::Message(Message::Update) => (self.watcher)(Event::Update),
+            News::Message(Message::Active) => {
+                if self.settings().keep_awake {
+                    let _ = self.tools.keep_awake.send(());
+                }
+            }
             News::Message(Message::Lock) => {
                 if self.settings().lock_together {
                     tokio::spawn(async {
                         if let Err(error) = lock::lock().await {
-                            eprintln!("{error:#}");
+                            journal::note(format!("{error:#}"));
                         }
                     });
                 }
             }
-            News::Message(message) => self.handle(Input::Message(edge, message)).await,
+            News::Message(message) => {
+                if let Message::Key { pressed, .. } = message {
+                    journal::count_key(Station::Received, pressed);
+                }
+                self.handle(Input::Message(edge, message)).await;
+            }
         }
     }
 
@@ -355,10 +546,12 @@ impl<W: FnMut(Event)> Share<W> {
             let id = old.channel.id();
             self.unlink(id).await;
         }
-        self.outdated.retain(|who| *who != link.peer);
+        self.outdated.retain(|(who, _)| *who != link.peer);
+        journal::note(format!("connected at the {edge:?} edge"));
         (self.watcher)(Event::Seen(link.peer, link.address));
 
         let (id, channel) = (link.channel.id(), link.channel.clone());
+        let incoming = Arc::new(Progress::default());
         let mut tasks = vec![
             tokio::spawn(read_messages(id, link.receiver, self.inbox.clone())),
             tokio::spawn(read_motions(id, channel.clone(), self.inbox.clone())),
@@ -367,7 +560,12 @@ impl<W: FnMut(Event)> Share<W> {
             let folder = self.tools.folder.clone();
             let inbox = self.inbox.clone();
             tasks.push(tokio::spawn(read_clipboard(
-                id, channel, clipboard, folder, inbox,
+                id,
+                channel,
+                clipboard,
+                folder,
+                incoming.clone(),
+                inbox,
             )));
         }
         self.links.push(Active {
@@ -377,16 +575,28 @@ impl<W: FnMut(Event)> Share<W> {
             channel: link.channel,
             monitors: vec![],
             mark: None,
+            sending: None,
+            outgoing: Arc::default(),
+            incoming,
+            version: None,
             tasks,
         });
         self.handle(Input::LinkUp(edge)).await;
+        if let Some(link) = self.link(edge) {
+            let version = VERSION.to_owned();
+            let _ = link.sender.send(&Message::Program { version }).await;
+        }
+        self.told_active = None;
         self.tell_screens().await;
     }
 
     async fn unlink(&mut self, id: usize) {
         if let Some(at) = self.links.iter().position(|l| l.channel.id() == id) {
             let link = self.links.swap_remove(at);
+            journal::note(format!("connection lost at the {:?} edge", link.edge));
             self.handle(Input::LinkLost(link.edge)).await;
+            // Nobody else is left who could have the mouse.
+            self.elsewhere &= !self.links.is_empty();
         }
     }
 
@@ -396,14 +606,40 @@ impl<W: FnMut(Event)> Share<W> {
         }
     }
 
+    fn dim(&self) {
+        let percent = if self.elsewhere {
+            self.settings().dim
+        } else {
+            0
+        };
+        self.tools.dim.send_if_modified(|now| {
+            let changes = *now != percent;
+            *now = percent;
+            changes
+        });
+    }
+
+    fn is_transferring(&self) -> bool {
+        self.links.iter().any(|link| link.transfer().is_some())
+    }
+
+    async fn tell_active(&mut self) {
+        let since = |then: Option<Instant>| then.map_or(Duration::MAX, |then| then.elapsed());
+        let active = *self.tools.active.borrow() || since(self.used) < awake::REPEAT;
+        if active && self.settings().keep_awake && since(self.told_active) >= awake::REPEAT {
+            self.told_active = Some(Instant::now());
+            self.send_all(&Message::Active).await;
+        }
+    }
+
     async fn tell_screens(&mut self) {
         let monitors = self.engine.screen().monitors().to_vec();
         self.send_all(&Message::Screens(monitors)).await;
     }
 
     async fn configure(&mut self, config: Config) {
-        self.engine.speed = config.settings.speed;
-        self.engine.invert_scroll = config.settings.invert_scroll;
+        self.engine.set_passages(config.passages());
+        self.engine.feels = config.peers.iter().map(|p| (p.edge, p.feel)).collect();
         // Everyone leaves the old place before anyone takes a new one.
         let mut moved = vec![];
         for link in &mut self.links {
@@ -425,9 +661,8 @@ impl<W: FnMut(Event)> Share<W> {
         for (_, new) in &moved {
             self.handle(Input::LinkUp(*new)).await;
         }
-        let edges = |config: &Config| config.peers.iter().map(|p| p.edge).collect();
-        let watch = Watch::new(edges(&config), &config.settings);
-        if watch != Watch::new(edges(&self.config), &self.config.settings) {
+        let watch = Watch::new(&config);
+        if watch != Watch::new(&self.config) {
             let _ = self.commands.send(DeviceCommand::Watch(watch));
         }
         self.config = config;
@@ -436,10 +671,14 @@ impl<W: FnMut(Event)> Share<W> {
     fn report(&mut self) {
         let computers = self.config.peers.iter().map(|peer| {
             let link = self.links.iter().find(|l| l.who == peer.fingerprint);
-            let state = match link {
-                Some(_) => LinkState::Linked,
-                None if self.outdated.contains(&peer.fingerprint) => LinkState::Outdated,
-                None => LinkState::Waiting,
+            let outdated = self
+                .outdated
+                .iter()
+                .find(|(who, _)| *who == peer.fingerprint);
+            let (state, version) = match (link, outdated) {
+                (Some(link), _) => (LinkState::Linked, link.version.clone()),
+                (None, Some((_, version))) => (LinkState::Outdated, version.clone()),
+                (None, None) => (LinkState::Waiting, None),
             };
             Computer {
                 fingerprint: peer.fingerprint,
@@ -453,6 +692,8 @@ impl<W: FnMut(Event)> Share<W> {
                     Duration::from_millis(latency as u64)
                 }),
                 can_wake: peer.mac.is_some(),
+                transfer: link.and_then(Active::transfer),
+                version,
             }
         });
         let overview = Overview {

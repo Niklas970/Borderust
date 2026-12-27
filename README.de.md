@@ -10,19 +10,31 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Niklas970/Borderust" alt="Lizenz MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE)-0078d4" alt="Windows 10 | 11 | Linux (KDE)">
   <img src="https://img.shields.io/badge/status-alpha-e2793f" alt="Alpha">
+  <a href="https://github.com/Niklas970/Borderust/stargazers"><img src="https://img.shields.io/github/stars/Niklas970/Borderust?style=flat" alt="Sterne"></a>
   <img src="https://img.shields.io/badge/Rust-stable-dea584?logo=rust&logoColor=white" alt="Rust">
 </p>
 
 <p align="center">
-  Eine Maus und eine Tastatur für Windows und Linux.<br>
+  Eine Maus und eine Tastatur für Windows und Linux: ein offener Software-KVM, wie Mouse without Borders mit Linux.<br>
   Schieb die Maus über den Bildschirmrand, und sie steuert den anderen Rechner.
 </p>
 
-<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="#installation">Installation</a> · <a href="#erste-schritte">Erste Schritte</a></p>
+<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="https://niklas970.github.io/Borderust/">Webseite</a> · <a href="#installation">Installation</a> · <a href="#erste-schritte">Erste Schritte</a></p>
 
 <p align="center"><img src="assets/home.png" width="440" alt="Borderust ist verbunden und zeigt beide Bildschirme nebeneinander"></p>
 
 > **Alpha.** Auf echter Hardware ist Borderust noch kaum erprobt. Fehler bitte als [Issue](https://github.com/Niklas970/Borderust/issues) melden.
+
+## Warum Borderust
+
+| | Borderust | [Mouse without Borders](https://learn.microsoft.com/windows/powertoys/mouse-without-borders) | [Deskflow](https://github.com/deskflow/deskflow) | [Lan Mouse](https://github.com/feschber/lan-mouse) |
+|---|---|---|---|---|
+| Lizenz | MIT | MIT | GPL-2.0 | GPL-3.0 |
+| Windows und Linux zusammen | ja | nein (nur Windows) | ja | ja |
+| Gemeinsame Zwischenablage | ja | ja | ja | noch nicht |
+| macOS | nein | nein | ja | ja |
+
+Stand Dezember 2026.
 
 ## Was Borderust kann
 
@@ -33,12 +45,14 @@
 - **Einrichtung per Code.** Beide Rechner finden sich im Netzwerk und zeigen denselben sechsstelligen Code. Adressen und Schlüssel musst du nicht abtippen.
 - **Verschlüsselt.** Danach nimmt Borderust nur noch gekoppelte Rechner an.
 - **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis.
-- **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
-- **Tastenkürzel.** Wechselt ohne den Rand hin und zurück.
-- **Sperrt und weckt.** Alle Rechner zusammen sperren und einen schlafenden über das Netzwerk aufwecken.
+- **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand oder eine Taste zum Halten ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
+- **Tastenkürzel.** Eine Kombination deiner Wahl wechselt ohne den Rand hin und zurück. Jeder Rechner kann eine eigene haben.
+- **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein, dazu den Teil des Bildschirms, der hinführt.
+- **Zeigt, wo die Maus ist.** Auf Wunsch werden die Bildschirme dunkler, die sie verlassen hat, bis sie zurückkommt oder jemand den Rechner direkt benutzt.
+- **Sperrt, weckt und hält wach.** Alle Rechner zusammen sperren, die anderen wach halten, solange du an einem arbeitest, und einen schlafenden über das Netzwerk aufwecken.
 - **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort.
 - **Ziehen bleibt sicher.** Mit gedrückter Maustaste wechselt die Maus nicht.
-- **Hält sich im Hintergrund.** Läuft im Tray, startet auf Wunsch beim Anmelden und aktualisiert sich mit einem Klick.
+- **Hält sich im Hintergrund.** Läuft im Tray, zeigt dort den Zustand und lässt sich dort pausieren, startet auf Wunsch beim Anmelden und aktualisiert sich und die anderen Rechner mit einem Klick.
 - **Sieht aus, wie du willst.** Neun Designs, neun Akzentfarben, Deutsch und Englisch.
 
 ## Fenster
@@ -50,7 +64,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top"><img src="assets/away.png" alt="Mehrere Rechner"><br><b>Mehrere Rechner</b><br>Einer an jeder Seite, hier im hellen Design.</td>
-    <td width="50%" valign="top"><img src="assets/settings.png" alt="Einstellungen"><br><b>Einstellungen</b><br>Tempo, Rand, Tastenkürzel, Zwischenablage, Design und mehr.</td>
+    <td width="50%" valign="top"><img src="assets/settings.png" alt="Einstellungen"><br><b>Einstellungen</b><br>Rand, Tastenkürzel, Zwischenablage, Design und mehr.</td>
   </tr>
 </table>
 
@@ -85,7 +99,7 @@ Trag im Fenster seine Adresse ein. Auf mindestens einem Rechner muss die Firewal
 
 ### Etwas geht nicht
 
-**Einstellungen → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt.
+**Einstellungen → Programm → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt. **Diagnose kopieren** legt das Ergebnis samt den letzten Fehlern in die Zwischenablage, zum Beispiel für ein Issue.
 
 ## Datenschutz
 
@@ -93,11 +107,10 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 
 ## Grenzen
 
-- Unter Windows steht der eigene Mauszeiger währenddessen sichtbar in der Bildschirmmitte.
 - Fenster mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
 - Andere Linux-Desktops als KDE sind nicht getestet.
-- Kopierte Dateien: bis zu 50 Dateien und 256 MB, keine Ordner.
+- Kopierte Dateien: zusammen bis 16 GB, ohne Umstellung 1 GB. Verknüpfungen in Ordnern bleiben außen vor.
 - Unter Linux sperren Spiele im Vollbild die Maus nicht. Die Wartezeit am Rand hilft.
 - Aufwecken geht nur über Kabel und wenn es im BIOS und im System erlaubt ist.
 
@@ -124,10 +137,12 @@ Die Bilder in `assets` erzeugt der Test `pictures`:
 BORDERUST_PICTURES=/tmp/bilder cargo test -p borderust pictures -- --ignored
 ```
 
+Die Webseite liegt in `site`. Der Workflow „Pages“ veröffentlicht sie, wenn sich `site` oder `assets` auf `main` ändern.
+
 ### Versionen
 
 - **Release:** `0.1.0`, `0.1.1` und so weiter. Version in `Cargo.toml` erhöhen, `.github/release-notes.md` neu schreiben, dann den Workflow „Release“ starten.
-- **Testversion:** `0.1.0.1`, `0.1.0.2` und so weiter, gezählt ab dem letzten Release. Der Workflow „Test build“ baut sie für jeden Pull Request und für `main`. Die Dateien hängen am jeweiligen Lauf unter „Artifacts“. Sobald das Repo öffentlich ist, landen sie auch im Paket `borderust-test`. Dort findet sie das Programm, wenn **Testversionen anbieten** eingeschaltet ist.
+- **Testversion:** `0.1.0.1`, `0.1.0.2` und so weiter, gezählt ab dem letzten Release. Der Workflow „Test build“ baut sie nach jeder Änderung an `main`, nicht für Pull Requests. Die Dateien hängen am jeweiligen Lauf unter „Artifacts“ und landen im Paket `borderust-test`. Dort findet sie das Programm, wenn **Testversionen anbieten** eingeschaltet ist.
 
 Updates sind signiert. Die Workflows brauchen das Secret `TAURI_SIGNING_PRIVATE_KEY`. Es gehört zu `PUBLIC_KEY` in `crates/core/src/update.rs`.
 

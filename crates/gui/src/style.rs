@@ -7,7 +7,7 @@ use iced::{
     font::Weight,
     overlay::menu,
     theme,
-    widget::{button, container, pick_list, slider, text_input, toggler},
+    widget::{button, container, pick_list, progress_bar, slider, text_input, toggler},
 };
 
 pub const BOLD: Font = Font {
@@ -263,6 +263,22 @@ pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// One of several areas to choose from.
+pub fn tab(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let c = colors();
+        if chosen {
+            button::Style {
+                text_color: c.accent,
+                border: outline(c.accent),
+                ..secondary(theme, status)
+            }
+        } else {
+            secondary(theme, status)
+        }
+    }
+}
+
 /// A button that deletes something.
 pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
     let c = colors();
@@ -360,6 +376,15 @@ pub fn list(_: &Theme, status: pick_list::Status) -> pick_list::Style {
         handle_color: c.muted,
         background: c.well.into(),
         border: outline(if hot { c.accent } else { c.border }),
+    }
+}
+
+pub fn progress(_: &Theme) -> progress_bar::Style {
+    let c = colors();
+    progress_bar::Style {
+        background: c.border.into(),
+        bar: c.accent.into(),
+        border: iced::border::rounded(3),
     }
 }
 

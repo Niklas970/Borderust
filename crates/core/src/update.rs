@@ -2,7 +2,7 @@
 //! and checks its signature against the key built into this program.
 //!
 //! A release carries `latest.json`. Test versions lie in a package of the
-//! GitHub container registry, one tag per branch.
+//! GitHub container registry.
 
 use std::{
     collections::HashMap,
@@ -32,9 +32,11 @@ const PLATFORM: &str = if cfg!(windows) {
 } else {
     "linux-x86_64"
 };
-const MAX_TAGS: usize = 20;
+/// Test versions only come from this branch. Older ones of other branches are
+/// still in the package.
+const TEST_TAG: &str = "main";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Update {
     pub version: String,
     url: String,
@@ -84,7 +86,7 @@ pub fn check(current: &str, test_versions: bool) -> Result<Option<Update>> {
         match (release, test) {
             (Err(error), Err(_)) => return Err(error),
             (release, test) => {
-                let found = [release.ok(), test.ok().flatten()];
+                let found = [release.ok(), test.ok()];
                 found
                     .into_iter()
                     .flatten()
@@ -94,7 +96,12 @@ pub fn check(current: &str, test_versions: bool) -> Result<Option<Update>> {
     } else {
         Some(release?)
     };
-    Ok(newest.filter(|u| parts(&u.version) > parts(current)))
+    Ok(newest.filter(|u| newer(&u.version, current)))
+}
+
+/// Whether `version` came after `other`.
+pub fn newer(version: &str, other: &str) -> bool {
+    parts(version) > parts(other)
 }
 
 /// `0.1.0.3` is newer than `0.1.0` and older than `0.1.1`.
@@ -137,12 +144,6 @@ fn from_release(json: &[u8]) -> Result<Update> {
 }
 
 #[derive(Deserialize)]
-struct Tags {
-    #[serde(default)]
-    tags: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
 struct Manifest {
     annotations: HashMap<String, String>,
     layers: Vec<Layer>,
@@ -178,31 +179,21 @@ fn token() -> Result<String> {
     Ok(format!("Authorization: Bearer {}", token.token))
 }
 
-fn newest_test() -> Result<Option<Update>> {
+fn newest_test() -> Result<Update> {
     let token = token()?;
-    let tags = fetch(&["-H", &token, &format!("{REGISTRY}/tags/list")])?;
-    let tags: Tags = serde_json::from_slice(&tags)?;
-    let read = |tag: &String| -> Option<Manifest> {
-        let url = format!("{REGISTRY}/manifests/{tag}");
-        let json = fetch(&["-H", &token, "-H", MANIFEST_TYPE, &url]).ok()?;
-        serde_json::from_slice(&json).ok()
-    };
-    let tags = tags.tags.unwrap_or_default();
-    let manifests = tags.iter().take(MAX_TAGS).filter_map(read);
-    let newest = manifests.max_by_key(|m| m.version().map(parts));
-    let Some(manifest) = newest else {
-        return Ok(None);
-    };
+    let url = format!("{REGISTRY}/manifests/{TEST_TAG}");
+    let json = fetch(&["-H", &token, "-H", MANIFEST_TYPE, &url])?;
+    let manifest: Manifest = serde_json::from_slice(&json)?;
     let version = manifest.version().context("test version without number")?;
     let name = file_name(version);
     let signature = manifest.file(&format!("{name}.sig"))?;
     let signature = fetch(&["-H", &token, &signature])?;
-    Ok(Some(Update {
+    Ok(Update {
         version: version.to_owned(),
         url: manifest.file(&name)?,
         signature: String::from_utf8(signature)?,
         from_registry: true,
-    }))
+    })
 }
 
 /// Windows and most Linux systems bring `curl` along.

@@ -1,14 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod computer;
 mod desk;
+mod focus;
 mod frame;
+mod keys;
 mod settings;
 mod shell;
 mod style;
 mod window;
 
 use std::{
-    env,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -17,6 +19,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use borderust_core::{
+    VERSION,
     session::{self, Command, DEFAULT_PORT, Folders, Session, Status},
     tr,
     update::Next,
@@ -35,11 +38,6 @@ const WINDOW_SIZE: Size = Size::new(540.0, 660.0);
 const SMALLEST_WINDOW: Size = Size::new(460.0, 520.0);
 const ICON: &[u8] = include_bytes!("../assets/icon.rgba");
 const ICON_SIZE: u32 = 64;
-/// Test builds carry a fourth part that counts the changes since the release.
-const VERSION: &str = match option_env!("BORDERUST_BUILD_NAME") {
-    Some(name) => name,
-    None => env!("CARGO_PKG_VERSION"),
-};
 const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One mouse for Windows and Linux.
@@ -61,7 +59,7 @@ struct Options {
 /// may be deleted.
 #[cfg(windows)]
 fn user_dirs() -> Option<(PathBuf, PathBuf)> {
-    Some((env::var_os("APPDATA")?.into(), env::temp_dir()))
+    Some((std::env::var_os("APPDATA")?.into(), std::env::temp_dir()))
 }
 
 #[cfg(target_os = "linux")]
@@ -94,7 +92,7 @@ fn main() -> Result<()> {
         && let Err(error) = borderust_core::desktop_entry::install()
             .and_then(|()| borderust_core::autostart::refresh())
     {
-        eprintln!("{error:#}");
+        borderust_core::journal::note(format!("{error:#}"));
     }
     let folders = Folders {
         config,
@@ -123,6 +121,7 @@ fn main() -> Result<()> {
                 open: None,
                 hold: frame::Hold::default(),
                 tray: Tray::new(wishes.clone(), options.hidden),
+                shown: shell::State::default(),
                 next: next.clone(),
             };
             if !cfg!(debug_assertions) {
@@ -134,7 +133,7 @@ fn main() -> Result<()> {
     let result = iced::daemon(boot, App::update, App::view)
         .title("Borderust")
         .theme(|_: &App, _: Id| style::theme())
-        .subscription(|_: &App| window_events())
+        .subscription(App::subscription)
         .run();
 
     // Gives the mouse back and tells the peers before the program ends.
@@ -158,13 +157,6 @@ fn wait_for(session: &JoinHandle<()>) {
     }
 }
 
-fn window_events() -> Subscription<Event> {
-    Subscription::batch([
-        iced::window::close_events().map(Event::Closed),
-        iced::window::resize_events().map(|(id, _)| Event::Resized(id)),
-    ])
-}
-
 /// The window comes and goes, the program stays.
 struct App {
     window: Window,
@@ -173,6 +165,8 @@ struct App {
     /// Missing on desktops without a tray. Then closing the window ends the
     /// program.
     tray: Option<Tray>,
+    /// What the tray shows.
+    shown: shell::State,
     /// What to start once this program has ended.
     next: Arc<Mutex<Option<Next>>>,
 }
@@ -261,6 +255,10 @@ impl App {
                 }
             }),
             Event::Wish(Wish::Show) => self.show(),
+            Event::Wish(Wish::Pause) => {
+                self.window.pause_or_resume();
+                Task::none()
+            }
             Event::Wish(Wish::Quit) => iced::exit(),
             Event::Wish(Wish::Update) => self.window.look_for_update(true).map(Event::Window),
             Event::Closed(id) => {
@@ -279,14 +277,27 @@ impl App {
                 iced::exit()
             }
             Event::Window(message) => {
+                // The language is part of the settings.
                 let is_config = matches!(message, Message::Status(Status::Config(_)));
                 let task = self.window.update(message);
-                if let (true, Some(tray)) = (is_config, &self.tray) {
-                    tray.refresh();
+                let state = self.window.state();
+                if let Some(tray) = &self.tray
+                    && (is_config || state != self.shown)
+                {
+                    tray.show(state.clone());
+                    self.shown = state;
                 }
                 task.map(Event::Window)
             }
         }
+    }
+
+    fn subscription(_: &Self) -> Subscription<Event> {
+        Subscription::batch([
+            iced::window::close_events().map(Event::Closed),
+            iced::window::resize_events().map(|(id, _)| Event::Resized(id)),
+            iced::keyboard::listen().map(|event| Event::Window(Message::Key(event))),
+        ])
     }
 
     fn view(&self, _: Id) -> Element<'_, Event> {

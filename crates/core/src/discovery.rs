@@ -8,11 +8,12 @@ use anyhow::{Context, Result};
 use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
 use tokio::{sync::watch, task::JoinHandle};
 
-use crate::{identity::Fingerprint, link::host_name, tr};
+use crate::{VERSION, identity::Fingerprint, link::host_name, tr};
 
 const SERVICE: &str = "_borderust._udp.local.";
 const ID: &str = "id";
 const PAIRING: &str = "pairing";
+const PROGRAM: &str = "version";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -20,6 +21,15 @@ pub struct Found {
     /// Whether that computer is waiting to be paired.
     pub pairing: bool,
     pub addresses: Vec<SocketAddrV4>,
+    /// The version of the program there. Only good for showing it.
+    pub version: Option<String>,
+}
+
+/// Others may claim anything, so only what looks like a version is shown.
+pub fn plain_version(version: &str) -> Option<String> {
+    let plain = |c: char| c.is_ascii_digit() || c == '.';
+    let fits = (1..=20).contains(&version.len());
+    (fits && version.chars().all(plain)).then(|| version.to_owned())
 }
 
 pub struct Discovery {
@@ -45,6 +55,7 @@ impl Discovery {
             (ID, own.to_string()),
             (PAIRING, u8::from(pairing).to_string()),
             ("name", host_name()),
+            (PROGRAM, VERSION.to_owned()),
         ];
         let service = ServiceInfo::new(
             SERVICE,
@@ -93,6 +104,7 @@ async fn listen(
                     fingerprint,
                     pairing: text(PAIRING) == Some("1"),
                     addresses,
+                    version: text(PROGRAM).and_then(plain_version),
                 };
                 known.insert(service.fullname.clone(), found);
             }
@@ -119,5 +131,18 @@ impl Drop for Discovery {
         self.listener.abort();
         // Says goodbye to the network, so nobody tries a dead address.
         let _ = self.daemon.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_versions_are_shown() {
+        assert_eq!(plain_version("0.1.3.12").as_deref(), Some("0.1.3.12"));
+        for strange in ["", "1.0 <b>", "\u{1b}[31m", &"1".repeat(21)] {
+            assert_eq!(plain_version(strange), None);
+        }
     }
 }

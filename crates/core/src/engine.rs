@@ -4,9 +4,10 @@
 //! Every peer is named by the side on which it stands.
 
 use crate::{
+    config::Feel,
     device::{CaptureEvent, DeviceCommand},
     protocol::{Button, Edge, Key, Message, Motion},
-    screen::{MARGIN, Point, Screen},
+    screen::{MARGIN, Passage, Point, Screen},
 };
 
 #[derive(Debug)]
@@ -53,23 +54,23 @@ enum State {
 
 pub struct Engine {
     screen: Screen,
+    passages: Vec<(Edge, Passage)>,
     linked: Vec<Edge>,
     last_turn: u32,
     state: State,
-    /// Applied to movements that go to a peer.
-    pub speed: f32,
-    pub invert_scroll: bool,
+    /// Of the own mouse on the peers. The usual one for those not listed.
+    pub feels: Vec<(Edge, Feel)>,
 }
 
 impl Engine {
     pub fn new(screen: Screen) -> Self {
         Self {
             screen,
+            passages: vec![],
             linked: vec![],
             last_turn: 0,
             state: State::Local,
-            speed: 1.0,
-            invert_scroll: false,
+            feels: vec![],
         }
     }
 
@@ -83,6 +84,12 @@ impl Engine {
 
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    /// Where the ways to the peers are, for those that do not get a whole edge.
+    pub fn set_passages(&mut self, passages: Vec<(Edge, Passage)>) {
+        self.screen = self.screen.with_passages(&passages);
+        self.passages = passages;
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
@@ -106,6 +113,7 @@ impl Engine {
 
     fn captured(&mut self, event: CaptureEvent) -> Vec<Output> {
         if let CaptureEvent::ScreenChanged(screen) = event {
+            let screen = screen.with_passages(&self.passages);
             if let State::Visited { edge, pointer, .. } = &mut self.state {
                 *pointer = screen.nearest_inside(*pointer, *edge);
             }
@@ -125,14 +133,16 @@ impl Engine {
             // Leftovers from a visit that just ended.
             return vec![];
         };
+        let feel = self.feels.iter().find(|(at, _)| *at == edge);
+        let feel = feel.map(|(_, feel)| *feel).unwrap_or_default();
         let message = match event {
             CaptureEvent::Motion { dx, dy } => {
-                let (dx, dy) = (dx * self.speed, dy * self.speed);
+                let (dx, dy) = (dx * feel.speed, dy * feel.speed);
                 return vec![Output::SendMotion(edge, Motion { turn, dx, dy })];
             }
             CaptureEvent::Button { button, pressed } => Message::Button { button, pressed },
             CaptureEvent::Key { key, pressed } => Message::Key { key, pressed },
-            CaptureEvent::Scroll { x, y } if self.invert_scroll => Message::Scroll {
+            CaptureEvent::Scroll { x, y } if feel.invert_scroll => Message::Scroll {
                 x: x.saturating_neg(),
                 y: y.saturating_neg(),
             },
@@ -387,7 +397,12 @@ mod tests {
     #[test]
     fn speed_and_scroll_direction_apply_over_there() {
         let mut a = engine(&[Edge::Right]);
-        (a.speed, a.invert_scroll) = (2.0, true);
+        let (speed, invert_scroll) = (2.0, true);
+        let feel = Feel {
+            speed,
+            invert_scroll,
+        };
+        a.feels = vec![(Edge::Left, Feel::default()), (Edge::Right, feel)];
         a.handle(cross(Edge::Right));
         let moved = a.handle(Input::Capture(CaptureEvent::Motion { dx: 3.0, dy: -1.0 }));
         let expected = Motion {

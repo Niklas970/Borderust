@@ -3,7 +3,9 @@
 use std::fmt;
 
 use borderust_core::{
-    config::{Language, Settings, SwitchKey},
+    config::{HoldKey, Language, Settings},
+    identity::Fingerprint,
+    keys::Combination,
     lang,
     session::Command,
     tr,
@@ -15,22 +17,45 @@ use iced::{
 };
 
 use crate::{
+    focus,
     style::{self, BOLD, Name},
-    window::{Message, Page, Updates, Window, card, section, small_button},
+    window::{Message, Page, Updates, Window, card, small_button, styled_button},
 };
 
 const LONGEST_DELAY_MS: u16 = 1000;
 const DELAY_STEP_MS: u16 = 50;
 const LARGEST_CORNER: u16 = 200;
+/// Something has to stay visible.
+const DARKEST: u8 = 80;
+const DIM_STEP: u8 = 10;
 const CORNER_STEP: u16 = 10;
-const SPEEDS: std::ops::RangeInclusive<f32> = 0.2..=3.0;
-const SPEED_STEP: f32 = 0.1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    Switching,
+    Sharing,
+    Looks,
+    Program,
+}
+
+impl Area {
+    const ALL: [Self; 4] = [Self::Switching, Self::Sharing, Self::Looks, Self::Program];
+
+    fn name(self) -> String {
+        match self {
+            Self::Switching => tr!("Wechsel", "Switching"),
+            Self::Sharing => tr!("Teilen", "Sharing"),
+            Self::Looks => tr!("Aussehen", "Look"),
+            Self::Program => tr!("Programm", "Program"),
+        }
+    }
+}
 
 /// Something to choose from a list.
 #[derive(Debug, Clone, PartialEq)]
-struct Choice<T> {
-    value: T,
-    label: String,
+pub struct Choice<T> {
+    pub value: T,
+    pub label: String,
 }
 
 impl<T> fmt::Display for Choice<T> {
@@ -45,18 +70,28 @@ fn name((_, german, english): Name) -> String {
 
 pub fn view(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
-    let list = column![
-        updates(window),
-        mouse(settings),
-        switching(settings),
-        sharing(settings),
-        looks(settings),
-        program(window),
+    let content = match window.area {
+        Area::Switching => switching(window),
+        Area::Sharing => sharing(settings),
+        Area::Looks => looks(settings),
+        Area::Program => column![updates(window), program(window)].spacing(14).into(),
+    };
+    // Room for the scroll bar.
+    let content = container(content).padding(iced::Padding::ZERO.right(14));
+    let tabs = Area::ALL.map(|area| {
+        let label = text(area.name()).size(13).font(BOLD).center();
+        let tab = button(label.width(Length::Fill))
+            .width(Length::Fill)
+            .padding([8, 4])
+            .style(style::tab(area == window.area));
+        focus::press(tab, Message::Area(area))
+    });
+    column![
+        row(tabs).spacing(8),
+        scrollable(content).height(Length::Fill)
     ]
     .spacing(14)
-    // Room for the scroll bar.
-    .padding(iced::Padding::ZERO.right(14));
-    scrollable(list).height(Length::Fill).into()
+    .into()
 }
 
 fn change(settings: &Settings, change: impl FnOnce(&mut Settings)) -> Message {
@@ -72,19 +107,18 @@ fn draft(settings: &Settings, change: impl FnOnce(&mut Settings)) -> Message {
 }
 
 /// A switch with its explanation.
-fn switch<'a>(
+pub fn switch<'a>(
     label: String,
     hint: String,
     on: bool,
     message: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
-    row![
-        described(label, hint),
-        toggler(on).size(20).on_toggle(message).style(style::toggle),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .into()
+    let other = message(!on);
+    let toggle = toggler(on).size(20).on_toggle(message).style(style::toggle);
+    row![described(label, hint), focus::switch(toggle, on, other)]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 fn described<'a>(label: String, hint: String) -> Element<'a, Message> {
@@ -95,20 +129,33 @@ fn described<'a>(label: String, hint: String) -> Element<'a, Message> {
     words.into()
 }
 
+fn beside(now: u16, step: u16, largest: u16, up: bool) -> u16 {
+    if up {
+        (now + step).min(largest)
+    } else {
+        now.saturating_sub(step)
+    }
+}
+
 /// A value with a slider below.
-fn sliding<'a>(
+pub fn sliding<'a>(
     label: String,
     value: String,
     slider: impl Into<Element<'a, Message>>,
+    // One step down or up.
+    step: impl Fn(bool) -> Message,
 ) -> Element<'a, Message> {
     let value = text(value).size(12).color(style::colors().muted);
     let head = row![text(label).size(14), space::horizontal(), value];
-    column![head.align_y(Alignment::Center), slider.into()]
-        .spacing(6)
-        .into()
+    column![
+        head.align_y(Alignment::Center),
+        focus::step(slider, Some(step(false)), Some(step(true)))
+    ]
+    .spacing(6)
+    .into()
 }
 
-fn list<'a, T: Clone + PartialEq + 'a>(
+pub fn list<'a, T: Clone + PartialEq + 'a>(
     label: String,
     hint: String,
     choices: Vec<Choice<T>>,
@@ -116,64 +163,73 @@ fn list<'a, T: Clone + PartialEq + 'a>(
     message: impl Fn(T) -> Message + 'a,
 ) -> Element<'a, Message> {
     let chosen = choices.iter().find(|c| c.value == *now).cloned();
+    let at = choices.iter().position(|c| c.value == *now);
+    let beside = |by: isize| {
+        let choice = choices.get(at?.checked_add_signed(by)?)?;
+        Some(message(choice.value.clone()))
+    };
+    let (less, more) = (beside(-1), beside(1));
     let list = pick_list(choices, chosen, move |choice: Choice<T>| {
         message(choice.value)
-    });
-    row![
+    })
+    .text_size(13)
+    .padding([6, 10])
+    .width(210)
+    .style(style::list)
+    .menu_style(style::menu);
+    row![described(label, hint), focus::step(list, less, more)]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// A shortcut that can be changed by pressing another one.
+pub fn shortcut<'a>(
+    window: &Window,
+    who: Option<Fingerprint>,
+    label: String,
+    hint: String,
+    now: Option<&Combination>,
+) -> Element<'a, Message> {
+    let recording = window.recording == Some(who);
+    let hint = if recording {
+        tr!(
+            "Drück die neuen Tasten, oder Esc zum Abbrechen.",
+            "Press the new keys, or Esc to cancel."
+        )
+    } else {
+        hint
+    };
+    let name = match now {
+        _ if recording => tr!("Tasten drücken …", "Press keys …"),
+        Some(keys) => keys.label(),
+        None => tr!("Festlegen", "Set"),
+    };
+    let record = Message::Record((!recording).then_some(who));
+    let mut line = row![
         described(label, hint),
-        list.text_size(13)
-            .padding([6, 10])
-            .width(210)
-            .style(style::list)
-            .menu_style(style::menu),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .into()
+        styled_button(name, record, style::tab(recording)),
+    ];
+    if now.is_some() && !recording {
+        let clear = Message::Send(Command::Shortcut(who, None));
+        line = line.push(small_button(tr!("Aus", "Off"), clear));
+    }
+    line.spacing(8).align_y(Alignment::Center).into()
 }
 
-fn mouse(settings: &Settings) -> Element<'_, Message> {
-    let speed = settings.speed;
-    card(column![
-        section(tr!(
-            "MAUS AUF DEM ANDEREN RECHNER",
-            "MOUSE ON THE OTHER COMPUTER"
-        )),
-        sliding(
-            tr!("Geschwindigkeit", "Speed"),
-            format!("{:.0} %", speed * 100.0),
-            slider(SPEEDS, speed, |v| draft(settings, |s| s.speed = v))
-                .step(SPEED_STEP)
-                .on_release(Message::Save)
-                .style(style::slide),
-        ),
-        switch(
-            tr!("Scrollen umkehren", "Reverse scrolling"),
-            String::new(),
-            settings.invert_scroll,
-            |on| change(settings, |s| s.invert_scroll = on),
-        ),
-    ])
-}
-
-fn switching(settings: &Settings) -> Element<'_, Message> {
+fn switching(window: &Window) -> Element<'_, Message> {
+    let settings = &window.config.settings;
     let (delay, corner) = (settings.edge_delay_ms, settings.corner);
     let key = |value, label: String| Choice { value, label };
     let system = if cfg!(windows) { "Win" } else { "Meta" };
     let keys = vec![
-        key(SwitchKey::Off, tr!("Aus", "Off")),
-        key(
-            SwitchKey::SuperShiftSpace,
-            tr!("{system}+Umschalt+Leertaste", "{system}+Shift+Space"),
-        ),
-        key(
-            SwitchKey::CtrlAltSpace,
-            tr!("Strg+Alt+Leertaste", "Ctrl+Alt+Space"),
-        ),
-        key(SwitchKey::ScrollLock, tr!("Rollen", "Scroll Lock")),
+        key(HoldKey::None, tr!("Keine", "None")),
+        key(HoldKey::Ctrl, tr!("Strg", "Ctrl")),
+        key(HoldKey::Alt, "Alt".into()),
+        key(HoldKey::Shift, tr!("Umschalt", "Shift")),
+        key(HoldKey::Meta, system.into()),
     ];
     let mut body = column![
-        section(tr!("WECHSEL", "SWITCHING")),
         sliding(
             tr!("Am Rand warten", "Wait at the edge"),
             if delay == 0 {
@@ -187,6 +243,10 @@ fn switching(settings: &Settings) -> Element<'_, Message> {
             .step(DELAY_STEP_MS)
             .on_release(Message::Save)
             .style(style::slide),
+            |up| {
+                let to = beside(delay, DELAY_STEP_MS, LONGEST_DELAY_MS, up);
+                change(settings, |s| s.edge_delay_ms = to)
+            },
         ),
         sliding(
             tr!("Ecken sperren", "Lock the corners"),
@@ -201,16 +261,37 @@ fn switching(settings: &Settings) -> Element<'_, Message> {
             .step(CORNER_STEP)
             .on_release(Message::Save)
             .style(style::slide),
+            |up| {
+                let to = beside(corner, CORNER_STEP, LARGEST_CORNER, up);
+                change(settings, |s| s.corner = to)
+            },
         ),
         list(
+            tr!("Taste für den Rand", "Key for the edge"),
+            if cfg!(windows) {
+                tr!(
+                    "Nur wenn sie gedrückt ist, geht die Maus hinüber.",
+                    "The mouse only goes over while it is held."
+                )
+            } else {
+                tr!(
+                    "Zum Hinübergehen gedrückt halten. Braucht KDE 6.7.",
+                    "Hold it to go over. Needs KDE 6.7."
+                )
+            },
+            keys,
+            &settings.hold_key,
+            |key| change(settings, |s| s.hold_key = key),
+        ),
+        shortcut(
+            window,
+            None,
             tr!("Tastenkürzel", "Keyboard shortcut"),
             tr!(
                 "Wechselt ohne den Rand hin und zurück.",
                 "Switches back and forth without the edge."
             ),
-            keys,
-            &settings.switch_key,
-            |key| change(settings, |s| s.switch_key = key),
+            settings.switch_key.as_ref(),
         ),
     ];
     if cfg!(windows) {
@@ -233,12 +314,35 @@ fn switching(settings: &Settings) -> Element<'_, Message> {
         settings.notice,
         |on| change(settings, |s| s.notice = on),
     ));
+    let dim = settings.dim;
+    body = body.push(sliding(
+        tr!(
+            "Bildschirme ohne Maus abdunkeln",
+            "Darken screens without the mouse"
+        ),
+        if dim == 0 {
+            tr!("aus", "off")
+        } else {
+            format!("{dim} %")
+        },
+        slider(0..=DARKEST, dim, |v| draft(settings, |s| s.dim = v))
+            .step(DIM_STEP)
+            .on_release(Message::Save)
+            .style(style::slide),
+        |up| {
+            let to = if up {
+                (dim + DIM_STEP).min(DARKEST)
+            } else {
+                dim.saturating_sub(DIM_STEP)
+            };
+            change(settings, |s| s.dim = to)
+        },
+    ));
     card(body)
 }
 
 fn sharing(settings: &Settings) -> Element<'_, Message> {
     let mut body = column![
-        section(tr!("GEMEINSAM NUTZEN", "SHARING")),
         switch(
             tr!("Tastatur", "Keyboard"),
             tr!(
@@ -261,9 +365,34 @@ fn sharing(settings: &Settings) -> Element<'_, Message> {
     if settings.clipboard {
         body = body.push(switch(
             tr!("Kopierte Dateien", "Copied files"),
-            tr!("Bis 256 MB, keine Ordner.", "Up to 256 MB, no folders."),
+            tr!(
+                "Auch Ordner gehen mit der Maus mit.",
+                "Folders go along with the mouse, too."
+            ),
             settings.files,
             |on| change(settings, |s| s.files = on),
+        ));
+    }
+    if settings.clipboard && settings.files {
+        let size = |value, label: &str| {
+            let label = label.to_owned();
+            Choice { value, label }
+        };
+        let sizes = vec![
+            size(256, "256 MB"),
+            size(1024, "1 GB"),
+            size(4 * 1024, "4 GB"),
+            size(16 * 1024, "16 GB"),
+        ];
+        body = body.push(list(
+            tr!("Dateien zusammen bis", "Files together up to"),
+            tr!(
+                "Größere Kopien bleiben auf diesem Rechner.",
+                "Larger copies stay on this computer."
+            ),
+            sizes,
+            &settings.largest_copy,
+            |largest| change(settings, |s| s.largest_copy = largest),
         ));
     }
     body = body.push(switch(
@@ -274,6 +403,15 @@ fn sharing(settings: &Settings) -> Element<'_, Message> {
         ),
         settings.lock_together,
         |on| change(settings, |s| s.lock_together = on),
+    ));
+    body = body.push(switch(
+        tr!("Zusammen wach bleiben", "Stay awake together"),
+        tr!(
+            "Solange du an einem Rechner arbeitest, schlafen die anderen nicht ein.",
+            "While you work on one computer, the others do not go to sleep."
+        ),
+        settings.keep_awake,
+        |on| change(settings, |s| s.keep_awake = on),
     ));
     card(body)
 }
@@ -291,18 +429,16 @@ fn looks(settings: &Settings) -> Element<'_, Message> {
     ];
     let sample = |key: &'static str, color| {
         let chosen = settings.accent == key;
-        button(space())
+        let sample = button(space())
             .width(28)
             .height(28)
-            .style(style::swatch(color, chosen))
-            .on_press(change(settings, |s| key.clone_into(&mut s.accent)))
-            .into()
+            .style(style::swatch(color, chosen));
+        focus::press(sample, change(settings, |s| key.clone_into(&mut s.accent)))
     };
     let own = sample("", style::own_accent(&settings.look));
     let others = style::ACCENTS.map(|((key, _, _), color)| sample(key, color));
     let samples = row([own].into_iter().chain(others)).spacing(8);
     card(column![
-        section(tr!("AUSSEHEN UND SPRACHE", "LOOK AND LANGUAGE")),
         list(
             tr!("Design", "Look"),
             String::new(),
@@ -328,7 +464,6 @@ fn looks(settings: &Settings) -> Element<'_, Message> {
 fn program(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
     card(column![
-        section(tr!("PROGRAMM", "PROGRAM")),
         switch(
             tr!("Beim Anmelden starten", "Start when signing in"),
             tr!(
@@ -363,7 +498,7 @@ fn program(window: &Window) -> Element<'_, Message> {
 
 fn updates(window: &Window) -> Element<'_, Message> {
     let look = || small_button(tr!("Suchen", "Check"), Message::LookForUpdate);
-    let version = crate::VERSION;
+    let version = borderust_core::VERSION;
     let (hint, action) = match &window.updates {
         Updates::Found(update) => return offer(update),
         Updates::Unknown => (String::new(), Some(look())),
@@ -400,8 +535,8 @@ pub fn offer(update: &Update) -> Element<'_, Message> {
     let version = &update.version;
     let install = button(text(tr!("Installieren", "Install")).size(12).font(BOLD))
         .style(style::primary)
-        .padding([5, 10])
-        .on_press(Message::Install(update.clone()));
+        .padding([5, 10]);
+    let install = focus::press(install, Message::Install(update.clone()));
     let line = row![
         described(
             tr!("Version {version} ist da", "Version {version} is here"),

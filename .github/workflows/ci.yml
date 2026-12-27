@@ -40,8 +40,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace
-      # Moves the real pointer of the runner.
-      - run: cargo test --locked -p borderust-core --lib real_pointer -- --ignored
+      # Uses the real pointer and keyboard of the runner.
+      - run: cargo test --locked -p borderust-core --lib the_real_ -- --ignored --test-threads=1
         if: runner.os == 'Windows'
 
   deny:

@@ -213,7 +213,13 @@ async fn desktop() -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Peer, engine::Place, identity::Identity, protocol::Edge, share::Computer};
+    use crate::{
+        config::{Feel, Peer},
+        engine::Place,
+        identity::Identity,
+        protocol::Edge,
+        share::Computer,
+    };
 
     #[test]
     fn a_blocked_port_is_recognized() {
@@ -223,6 +229,9 @@ mod tests {
             edge: Edge::Left,
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
+            feel: Feel::default(),
+            passage: None,
+            shortcut: None,
         };
         let computer = |state| Computer {
             fingerprint: peer.fingerprint,
@@ -232,6 +241,8 @@ mod tests {
             monitors: vec![],
             latency: None,
             can_wake: false,
+            transfer: None,
+            version: None,
         };
         let facts = |state, found| Facts {
             config: Config {
@@ -249,6 +260,7 @@ mod tests {
                     fingerprint: peer.fingerprint,
                     pairing: false,
                     addresses: vec![],
+                    version: None,
                 }]
             } else {
                 vec![]

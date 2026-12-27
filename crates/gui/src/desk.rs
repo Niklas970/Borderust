@@ -2,10 +2,11 @@
 //! one it controls. Other computers can be dragged to another side.
 
 use borderust_core::{
+    config::Config,
     engine::Place,
     identity::Fingerprint,
     protocol::Edge,
-    screen::Rect,
+    screen::{Passage, Rect},
     session::Command,
     share::{LinkState, Overview},
     tr,
@@ -29,8 +30,6 @@ use crate::{
 const GAP: f32 = 22.0;
 /// Around all of them.
 const MARGIN: f32 = 6.0;
-/// The own screens are never drawn wider or higher than this.
-const LARGEST: Size = Size::new(230.0, 150.0);
 /// Stands for the screens of a computer that is not connected.
 const UNKNOWN: Rect = Rect {
     x: 0,
@@ -41,6 +40,7 @@ const UNKNOWN: Rect = Rect {
 
 pub struct Desk<'a> {
     pub overview: &'a Overview,
+    pub config: &'a Config,
 }
 
 /// One computer with all its screens.
@@ -136,8 +136,6 @@ impl<'a> Desk<'a> {
         let scale = [
             room(area.width) / (reach[0] + reach[1]),
             room(area.height) / (reach[2] + reach[3]),
-            LARGEST.width / own_size.width,
-            LARGEST.height / own_size.height,
         ]
         .into_iter()
         .fold(f32::MAX, f32::min);
@@ -242,6 +240,19 @@ impl canvas::Program<Message> for Desk<'_> {
         for group in groups.iter().filter(|g| !dragged(g)) {
             group.draw(&mut frame);
         }
+        // Above the screens, below what is being dragged.
+        for computer in &self.overview.computers {
+            let here = Some(computer.fingerprint) == drag.map(|d| d.who);
+            if computer.state == LinkState::Linked && !here {
+                let (now, edge) = (self.overview.place, computer.edge);
+                let used = now == Place::Away(edge) || now == Place::Visited(edge);
+                // While its values are being changed, the config is ahead.
+                let passage = self.config.peer(computer.fingerprint);
+                let passage = passage.and_then(|peer| peer.passage);
+                let own = groups[0].way(edge, passage);
+                draw_way(&mut frame, own, edge, used);
+            }
+        }
         // Above all others.
         if let (Some(drag), Some(group)) = (drag, groups.iter().find(dragged)) {
             if let Some(edge) = drag.target(&groups) {
@@ -289,6 +300,27 @@ impl Drag {
 impl Group<'_> {
     fn is(&self, who: Fingerprint) -> bool {
         self.who.is_some_and(|(own, _)| own == who)
+    }
+
+    /// The part of its screens from which the mouse goes over.
+    fn way(&self, edge: Edge, passage: Option<Passage>) -> Rectangle {
+        let Some(passage) = passage.filter(|p| self.monitors.contains(&p.monitor)) else {
+            return self.area;
+        };
+        let area = self.place(&passage.monitor);
+        let (start, long) = (passage.start, passage.end - passage.start);
+        match edge {
+            Edge::Left | Edge::Right => Rectangle {
+                y: area.y + start * area.height,
+                height: long * area.height,
+                ..area
+            },
+            Edge::Top | Edge::Bottom => Rectangle {
+                x: area.x + start * area.width,
+                width: long * area.width,
+                ..area
+            },
+        }
     }
 
     /// Where one of its screens is drawn.
@@ -340,12 +372,16 @@ impl Group<'_> {
         };
         let main = self.place(main);
         let middle = main.center();
-        let above = if self.pointer { 12.0 } else { 0.0 };
+        if main.width < 60.0 || main.height < 30.0 {
+            return;
+        }
+        let letters = (main.height / 9.0).clamp(12.0, 20.0);
+        let above = if self.pointer { letters } else { 0.0 };
         frame.fill_text(Text {
-            content: shorten(&self.name, main.width),
+            content: shorten(&self.name, main.width, letters),
             position: Point::new(middle.x, middle.y - above),
             color: if self.lit { c.text } else { c.muted },
-            size: Pixels(12.0),
+            size: Pixels(letters),
             font: BOLD,
             align_x: Alignment::Center,
             align_y: alignment::Vertical::Center,
@@ -366,37 +402,53 @@ fn draw_monitor(frame: &mut canvas::Frame, area: Rectangle, line: iced::Color, l
     frame.stroke(&shape, stroke);
 }
 
+const THICK: f32 = 4.0;
+
+/// A bar in the gap at `edge` of the own screens.
+fn bar(own: Rectangle, edge: Edge) -> Rectangle {
+    let away = (GAP + THICK) / 2.0;
+    let (x, y, width, height) = match edge {
+        Edge::Left => (own.x - away, own.y, THICK, own.height),
+        Edge::Right => (own.x + own.width + away - THICK, own.y, THICK, own.height),
+        Edge::Top => (own.x, own.y - away, own.width, THICK),
+        Edge::Bottom => (own.x, own.y + own.height + away - THICK, own.width, THICK),
+    };
+    Rectangle::new(Point::new(x, y), Size::new(width, height))
+}
+
+fn fill_bar(frame: &mut canvas::Frame, bar: Rectangle, color: iced::Color) {
+    let round = bar.width.min(bar.height) / 2.0;
+    let shape = Path::rounded_rectangle(bar.position(), bar.size(), round.into());
+    frame.fill(&shape, color);
+}
+
 /// Shows where a dragged computer will land.
 fn draw_target(frame: &mut canvas::Frame, own: Rectangle, edge: Edge) {
-    const THICK: f32 = 4.0;
-    let gap = GAP / 2.0;
-    let (at, size) = match edge {
-        Edge::Left => (
-            Point::new(own.x - gap - THICK / 2.0, own.y),
-            Size::new(THICK, own.height),
-        ),
-        Edge::Right => (
-            Point::new(own.x + own.width + gap - THICK / 2.0, own.y),
-            Size::new(THICK, own.height),
-        ),
-        Edge::Top => (
-            Point::new(own.x, own.y - gap - THICK / 2.0),
-            Size::new(own.width, THICK),
-        ),
-        Edge::Bottom => (
-            Point::new(own.x, own.y + own.height + gap - THICK / 2.0),
-            Size::new(own.width, THICK),
-        ),
-    };
-    let shape = Path::rounded_rectangle(at, size, (THICK / 2.0).into());
-    frame.fill(&shape, style::colors().accent);
+    fill_bar(frame, bar(own, edge), style::colors().accent);
+}
+
+/// An edge over which the mouse can go. It glows while the mouse is over
+/// there, or came from there.
+fn draw_way(frame: &mut canvas::Frame, own: Rectangle, edge: Edge, used: bool) {
+    const GLOW: [(f32, f32); 3] = [(6.0, 0.1), (4.0, 0.15), (2.0, 0.25)];
+    let c = style::colors();
+    let bar = bar(own, edge);
+    if used {
+        for (wider, alpha) in GLOW {
+            fill_bar(frame, bar.expand(wider), c.accent.scale_alpha(alpha));
+        }
+        fill_bar(frame, bar, c.accent);
+    } else {
+        fill_bar(frame, bar, c.signal.scale_alpha(0.6));
+    }
 }
 
 /// Cuts the name to about what fits into `width`.
-fn shorten(name: &str, width: f32) -> String {
-    const LETTER: f32 = 8.0;
+fn shorten(name: &str, width: f32, letters: f32) -> String {
+    /// Compared to the height.
+    const LETTER: f32 = 2.0 / 3.0;
     const FREE: f32 = 12.0;
-    let longest = (((width - FREE) / LETTER) as usize).max(4);
+    let longest = (((width - FREE) / (LETTER * letters)) as usize).max(4);
     if name.chars().count() <= longest {
         return name.to_owned();
     }
@@ -450,6 +502,8 @@ mod tests {
             monitors: vec![monitor(-2560, 2560, 1440), monitor(0, 1920, 1080)],
             latency: None,
             can_wake: false,
+            transfer: None,
+            version: None,
         };
         Overview {
             monitors: vec![monitor(0, 1920, 1080)],
@@ -464,6 +518,7 @@ mod tests {
         for count in 0..=Edge::ALL.len() {
             let overview = overview(&Edge::ALL[..count]);
             let desk = Desk {
+                config: &Config::default(),
                 overview: &overview,
             };
             let groups = desk.groups(AREA);
@@ -480,6 +535,7 @@ mod tests {
     fn dropping_picks_the_nearest_side() {
         let overview = overview(&[Edge::Right]);
         let desk = Desk {
+            config: &Config::default(),
             overview: &overview,
         };
         let groups = desk.groups(AREA);
@@ -497,8 +553,8 @@ mod tests {
 
     #[test]
     fn long_names_fit() {
-        assert_eq!(shorten("wohnzimmer", 160.0), "wohnzimmer");
-        let short = shorten("ein-sehr-langer-rechnername", 156.0);
+        assert_eq!(shorten("wohnzimmer", 160.0, 12.0), "wohnzimmer");
+        let short = shorten("ein-sehr-langer-rechnername", 156.0, 12.0);
         assert_eq!(short.chars().count(), 18);
         assert!(short.ends_with('…'));
     }

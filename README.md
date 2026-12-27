@@ -10,19 +10,31 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Niklas970/Borderust" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE)-0078d4" alt="Windows 10 | 11 | Linux (KDE)">
   <img src="https://img.shields.io/badge/status-alpha-e2793f" alt="Alpha">
+  <a href="https://github.com/Niklas970/Borderust/stargazers"><img src="https://img.shields.io/github/stars/Niklas970/Borderust?style=flat" alt="Stars"></a>
   <img src="https://img.shields.io/badge/Rust-stable-dea584?logo=rust&logoColor=white" alt="Rust">
 </p>
 
 <p align="center">
-  One mouse and one keyboard for Windows and Linux.<br>
+  One mouse and one keyboard for Windows and Linux: an open software KVM, like Mouse without Borders with Linux.<br>
   Push the mouse over the edge of the screen and it controls the other computer.
 </p>
 
-<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="#installation">Installation</a> · <a href="#getting-started">Getting started</a></p>
+<p align="center"><b><a href="https://github.com/Niklas970/Borderust/releases/latest">⬇ Download</a></b> · <a href="https://niklas970.github.io/Borderust/">Website</a> · <a href="#installation">Installation</a> · <a href="#getting-started">Getting started</a></p>
 
 <p align="center"><img src="assets/home.png" width="440" alt="Borderust is connected and shows both screens side by side"></p>
 
 > **Alpha.** Borderust has hardly been tested on real hardware. Please report problems as an [issue](https://github.com/Niklas970/Borderust/issues).
+
+## Why Borderust
+
+| | Borderust | [Mouse without Borders](https://learn.microsoft.com/windows/powertoys/mouse-without-borders) | [Deskflow](https://github.com/deskflow/deskflow) | [Lan Mouse](https://github.com/feschber/lan-mouse) |
+|---|---|---|---|---|
+| License | MIT | MIT | GPL-2.0 | GPL-3.0 |
+| Windows and Linux together | yes | no (Windows only) | yes | yes |
+| Shared clipboard | yes | yes | yes | not yet |
+| macOS | no | no | yes | yes |
+
+As of December 2026.
 
 ## What Borderust does
 
@@ -33,12 +45,14 @@
 - **Pairing by code.** Both computers find each other in the network and show the same six digits. There are no addresses or keys to type.
 - **Encrypted.** From then on Borderust accepts only paired computers.
 - **Shows where the mouse is.** The window shows all screens with their real sizes, and how fast the connection is. A short note appears when the mouse switches.
-- **No switching by accident.** Set a delay at the edge, lock the corners, or let fullscreen games keep the mouse (Windows).
-- **Keyboard shortcut.** Switches back and forth without the edge.
-- **Locks and wakes.** Lock all computers together, and wake a sleeping one over the network.
+- **No switching by accident.** Set a delay at the edge or a key to hold, lock the corners, or let fullscreen games keep the mouse (Windows).
+- **Keyboard shortcuts.** Any combination switches back and forth without the edge. Every computer can have its own.
+- **Every computer its own way.** Set the speed of the mouse and the direction of scrolling for each computer, and which part of which screen leads there.
+- **Shows where the mouse is.** If you like, the screens it has left get darker, until it comes back or somebody uses that computer directly.
+- **Locks, wakes and keeps awake.** Lock all computers together, keep the others awake while you work on one, and wake a sleeping one over the network.
 - **Always comes back.** If the connection breaks, the mouse returns within three seconds. An emergency key brings it back at once.
 - **Dragging stays safe.** The mouse does not switch while a button is held.
-- **Stays out of the way.** Lives in the tray, starts when you sign in if you like, and updates itself with one click.
+- **Stays out of the way.** Lives in the tray, shows its state and can be paused there, starts when you sign in if you like, and updates itself and the other computers with one click.
 - **Looks like you want.** Nine looks, nine accent colours, German and English.
 
 ## Window
@@ -50,7 +64,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top"><img src="assets/away.png" alt="Several computers"><br><b>Several computers</b><br>One on each side, here in the light look.</td>
-    <td width="50%" valign="top"><img src="assets/settings.png" alt="Settings"><br><b>Settings</b><br>Speed, edge, shortcut, clipboard, look and more.</td>
+    <td width="50%" valign="top"><img src="assets/settings.png" alt="Settings"><br><b>Settings</b><br>Edge, shortcut, clipboard, look and more.</td>
   </tr>
 </table>
 
@@ -85,7 +99,7 @@ Enter its address in the window. On at least one computer the firewall has to le
 
 ### Something does not work
 
-**Settings → Self-test** checks the network, the connection and what the desktop allows.
+**Settings → Program → Self-test** checks the network, the connection and what the desktop allows. **Copy report** puts the result and the latest errors into the clipboard, for example for an issue.
 
 ## Privacy
 
@@ -93,11 +107,10 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 
 ## Limits
 
-- On Windows the own pointer stays visible in the middle of the screen meanwhile.
 - Windows running as administrator and the Windows sign-in screen cannot be controlled.
 - Without a mouse attached, the pointer may be invisible on Windows.
 - Linux desktops other than KDE are untested.
-- Copied files: up to 50 files and 256 MB, no folders.
+- Copied files: up to 16 GB together, 1 GB unless you change it. Links inside folders are left out.
 - On Linux, fullscreen games do not lock the mouse. The delay at the edge helps.
 - Waking works over a cable and only if it is allowed in the BIOS and in the system.
 
@@ -124,10 +137,12 @@ The pictures in `assets` come from the test `pictures`:
 BORDERUST_PICTURES=/tmp/pictures cargo test -p borderust pictures -- --ignored
 ```
 
+The website is in `site`. The "Pages" workflow publishes it when `site` or `assets` change on `main`.
+
 ### Versions
 
 - **Release:** `0.1.0`, `0.1.1` and so on. Raise the version in `Cargo.toml`, rewrite `.github/release-notes.md`, then run the "Release" workflow.
-- **Test version:** `0.1.0.1`, `0.1.0.2` and so on, counted from the latest release. The "Test build" workflow builds them for every pull request and for `main`. The files are attached to the run under "Artifacts". Once the repository is public, they also go to the package `borderust-test`, and programs with **Offer test versions** turned on find them there.
+- **Test version:** `0.1.0.1`, `0.1.0.2` and so on, counted from the latest release. The "Test build" workflow builds them after every change to `main`, not for pull requests. The files are attached to the run under "Artifacts" and go to the package `borderust-test`, and programs with **Offer test versions** turned on find them there.
 
 Updates are signed. The workflows need the secret `TAURI_SIGNING_PRIVATE_KEY`. It belongs to `PUBLIC_KEY` in `crates/core/src/update.rs`.
 

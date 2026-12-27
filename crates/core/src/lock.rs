@@ -3,13 +3,15 @@
 use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+use crate::journal;
+
 /// Reports every time the screen gets locked. Ends at once where the desktop
 /// does not tell.
 pub fn watch() -> UnboundedReceiver<()> {
     let (locked_in, locked) = unbounded_channel();
     tokio::spawn(async move {
         if let Err(error) = system::watch(locked_in).await {
-            eprintln!("{error:#}");
+            journal::note(format!("{error:#}"));
         }
     });
     locked
