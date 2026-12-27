@@ -85,6 +85,7 @@ fn main() -> Result<()> {
     if !shell::is_first(options.port, &wishes) {
         return Ok(());
     }
+    borderust_core::journal::watch_crashes(config.join("crash.txt"));
     // KDE needs it for the picture of the window, for its questions and for the
     // keyboard shortcut. Builds from the source code leave the menu alone.
     #[cfg(target_os = "linux")]
@@ -97,6 +98,7 @@ fn main() -> Result<()> {
     let folders = Folders {
         config,
         received: cache.join("received"),
+        downloads: borderust_core::files::downloads(),
     };
     let Session {
         commands,

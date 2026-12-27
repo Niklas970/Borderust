@@ -9,14 +9,14 @@ use std::{
 
 use borderust_core::{
     clipboard::{Clipboard, Content, Request},
-    config::{Config, Feel, Peer},
+    config::{Config, Feel, Peer, Settings},
     device::{CaptureEvent, DeviceCommand, Mouse},
     engine::Place,
     identity::Identity,
     link::Port,
     meeting::Arrival,
     protocol::{Button, Edge, Key},
-    screen::{Rect, Screen},
+    screen::{Point, Rect, Screen},
     share::{self, Event, LinkState, Order, Overview, Tools},
     tls::Trust,
 };
@@ -73,6 +73,7 @@ struct Computer {
     kept_awake: UnboundedReceiver<()>,
     dimmed: watch::Receiver<u8>,
     used: UnboundedSender<()>,
+    downloads: tempfile::TempDir,
     task: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -99,6 +100,7 @@ impl Computer {
                 feel: Feel::default(),
                 passage: None,
                 shortcut: None,
+                clipboard: true,
             });
         }
         let trusted = peers.iter().map(|(peer, _)| peer.fingerprint()).collect();
@@ -118,6 +120,7 @@ impl Computer {
         let (keep_awake, kept_awake) = unbounded_channel();
         let (dim, dimmed) = watch::channel(0);
         let (used, used_out) = unbounded_channel();
+        let downloads = tempfile::tempdir().unwrap();
         let tools = Tools {
             dim,
             used: used_out,
@@ -126,6 +129,7 @@ impl Computer {
             active: active_out,
             keep_awake,
             folder: "unused".into(),
+            downloads: downloads.path().into(),
         };
         let watcher = move |event| {
             let _ = events_in.send(event);
@@ -144,6 +148,7 @@ impl Computer {
             kept_awake,
             dimmed,
             used,
+            downloads,
             task: tokio::spawn(task),
         }
     }
@@ -166,6 +171,15 @@ impl Computer {
                 && what(&overview)
             {
                 return overview;
+            }
+        }
+    }
+
+    async fn hears(&mut self, what: &Event) {
+        loop {
+            let event = timeout(Duration::from_secs(5), self.events.recv());
+            if event.await.expect("not heard").as_ref() == Some(what) {
+                return;
             }
         }
     }
@@ -414,4 +428,93 @@ async fn one_mouse_visits_two_computers() {
     a.cross(Edge::Left);
     assert!(matches!(c.next().await, DeviceCommand::MoveTo(_)));
     a.until(|o| o.place == Place::Away(Edge::Left)).await;
+}
+
+#[tokio::test]
+async fn the_clipboard_can_stay_away_from_one_computer() {
+    let (mut a, mut b) = pair().await;
+    // Either side can refuse, and the other one hears of it.
+    b.config.peers[0].clipboard = false;
+    b.orders.send(Order::Configure(b.config.clone())).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.copy("from a");
+    b.copy("from b");
+    a.cross(Edge::Right);
+    a.until(|o| o.place == Place::Away(Edge::Right)).await;
+    b.until(|o| o.place == Place::Visited(Edge::Left)).await;
+    a.send(CaptureEvent::Stopped);
+    b.until(|o| o.place == Place::Home).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.has("from a").await;
+    b.has("from b").await;
+
+    b.config.peers[0].clipboard = true;
+    b.orders.send(Order::Configure(b.config.clone())).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.cross(Edge::Right);
+    b.has("from a").await;
+}
+
+#[tokio::test]
+async fn files_go_straight_to_the_downloads() {
+    let (a, mut b) = pair().await;
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("a.txt");
+    std::fs::write(&file, "content").unwrap();
+    b.copy("still there");
+    // Works without the shared clipboard, too.
+    let mut config = b.config.clone();
+    config.settings = Settings {
+        clipboard: false,
+        ..Settings::default()
+    };
+    b.orders.send(Order::Configure(config)).unwrap();
+    let who = a.config.peers[0].fingerprint;
+    a.orders.send(Order::SendFiles(who, vec![file])).unwrap();
+    b.hears(&Event::FilesSaved).await;
+    let arrived = std::fs::read(b.downloads.path().join("a.txt"));
+    assert_eq!(arrived.unwrap(), b"content");
+    b.has("still there").await;
+
+    let mut a = a;
+    a.hears(&Event::FilesSent).await;
+    let missing = source.path().join("missing");
+    a.orders.send(Order::SendFiles(who, vec![missing])).unwrap();
+    loop {
+        let event = timeout(Duration::from_secs(5), a.events.recv()).await;
+        if matches!(event.unwrap(), Some(Event::NotSent(_))) {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_shortcut_keeps_the_mouse() {
+    let (mut a, mut b) = pair().await;
+    a.send(CaptureEvent::Stay);
+    a.until(|o| o.stay).await;
+    let watch = loop {
+        if let Some(DeviceCommand::Watch(watch)) = a.commands.recv().await
+            && watch.stay
+        {
+            break watch;
+        }
+    };
+    assert_eq!(watch.edges, [Edge::Right]);
+    // Other settings do not end it.
+    a.config.settings.corner = 5;
+    a.orders.send(Order::Configure(a.config.clone())).unwrap();
+    loop {
+        if let Some(DeviceCommand::Watch(watch)) = a.commands.recv().await {
+            assert!(watch.stay && watch.corner == 5);
+            break;
+        }
+    }
+    a.send(CaptureEvent::Stay);
+    a.until(|o| !o.stay).await;
+
+    // Both see where the mouse arrives.
+    a.cross(Edge::Right);
+    let entry = Point { x: 2.0, y: 249.5 };
+    b.hears(&Event::Shown(entry)).await;
 }

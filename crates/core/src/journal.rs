@@ -3,10 +3,13 @@
 
 use std::{
     collections::VecDeque,
+    panic,
+    path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -63,6 +66,42 @@ pub fn note(text: impl AsRef<str>) {
     notes.push_back(line);
 }
 
+/// How the program ended last time, if it crashed.
+static CRASH: OnceLock<String> = OnceLock::new();
+/// Later, nobody remembers what happened.
+const CRASH_DAYS: u64 = 30;
+
+/// Keeps a crash in `file` for the report after the next start.
+pub fn watch_crashes(file: PathBuf) {
+    if let Some(crash) = last_crash(&file) {
+        let _ = CRASH.set(crash);
+    }
+    let usual = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        usual(info);
+        let payload = info.payload();
+        let reason = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+        let reason = reason.unwrap_or("?").lines().next().unwrap_or_default();
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        let thread = thread::current().name().unwrap_or("?").to_owned();
+        let text = format!("{} in {thread} at {place}: {reason}", crate::VERSION);
+        if let Some(folder) = file.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::write(&file, text);
+    }));
+}
+
+fn last_crash(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let when = std::fs::metadata(file).ok()?.modified().ok()?;
+    let hours = when.elapsed().unwrap_or_default().as_secs() / 3600;
+    (hours < 24 * CRASH_DAYS).then(|| format!("Last crash, {hours} hours ago: {text}"))
+}
+
 /// Everything that helps to find a mistake, ready for an issue on GitHub.
 pub fn report(version: &str, settings: &Settings, checks: &[Check]) -> String {
     let mut lines = vec![
@@ -70,8 +109,9 @@ pub fn report(version: &str, settings: &Settings, checks: &[Check]) -> String {
         system(),
         format!("{settings:?}"),
         keys(),
-        String::new(),
     ];
+    lines.extend(CRASH.get().cloned());
+    lines.push(String::new());
     lines.extend(checks.iter().map(|check| {
         let mark = match check.outcome {
             Outcome::Good => "+",
@@ -166,6 +206,7 @@ mod tests {
             outcome: Outcome::Bad,
             title: "Network".into(),
             detail: "No cable".into(),
+            help: None,
         };
         let report = report("1.2.3", &Settings::default(), &[check]);
         assert!(report.starts_with("Borderust 1.2.3\n"));
@@ -173,6 +214,21 @@ mod tests {
         assert!(report.contains("Keys pressed/released: Read "));
         assert!(report.contains("config.toml is missing"));
         assert!(!report.contains(home.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_crash_is_remembered() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("new").join("crash.txt");
+        assert_eq!(last_crash(&file), None);
+        watch_crashes(file.clone());
+        let crash = thread::Builder::new().name("engine".into());
+        let crash = crash.spawn(|| panic!("no {}\nsecret", "luck")).unwrap();
+        assert!(crash.join().is_err());
+        let crash = last_crash(&file).unwrap();
+        assert!(crash.starts_with("Last crash, 0 hours ago: "));
+        assert!(crash.contains(" in engine at "));
+        assert!(crash.ends_with(": no luck"));
     }
 
     #[test]

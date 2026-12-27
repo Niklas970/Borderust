@@ -40,17 +40,18 @@ Stand Dezember 2026.
 
 - **Über den Rand schieben.** Die Maus wechselt an der Seite, an der der andere Bildschirm steht: links, rechts, oben oder unten. Klicks und Scrollen gehen mit.
 - **Die Tastatur kommt mit.** Sie schreibt dort, wo die Maus ist.
-- **Gemeinsame Zwischenablage.** Kopierte Texte, Bilder und Dateien gehen mit der Maus mit.
+- **Gemeinsame Zwischenablage.** Kopierte Texte, Bilder und Dateien gehen mit der Maus mit, auf Wunsch nur bei einzelnen Rechnern. Was ein Passwort-Manager als geheim markiert, bleibt da, wo es ist.
+- **Dateien direkt senden.** Such Dateien aus, und sie landen im Download-Ordner des anderen Rechners. Ein Kopieren und Einfügen ist nicht nötig.
 - **Bis zu vier Nachbarn.** Einer an jeder Seite. Im Fenster ziehst du sie dorthin, wo sie stehen.
 - **Einrichtung per Code.** Beide Rechner finden sich im Netzwerk und zeigen denselben sechsstelligen Code. Adressen und Schlüssel musst du nicht abtippen.
 - **Verschlüsselt.** Danach nimmt Borderust nur noch gekoppelte Rechner an.
-- **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis.
+- **Zeigt, wo die Maus ist.** Das Fenster zeigt alle Bildschirme in ihrer echten Größe und wie schnell die Verbindung ist. Beim Wechsel erscheint kurz ein Hinweis, und ein Ring schließt sich um den Zeiger.
 - **Kein Wechsel aus Versehen.** Stell eine Wartezeit am Rand oder eine Taste zum Halten ein, sperre die Ecken, oder lass Spiele im Vollbild die Maus behalten (Windows).
-- **Tastenkürzel.** Eine Kombination deiner Wahl wechselt ohne den Rand hin und zurück. Jeder Rechner kann eine eigene haben.
-- **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein, dazu den Teil des Bildschirms, der hinführt.
+- **Tastenkürzel.** Eine Kombination deiner Wahl wechselt ohne den Rand hin und zurück. Jeder Rechner kann eine eigene haben. Eine weitere hält die Maus auf ihrem Rechner fest, bis du sie noch einmal drückst.
+- **Jeder Rechner für sich.** Tempo der Maus und Richtung beim Scrollen stellst du je Rechner ein, dazu den Teil des Bildschirms, der hinführt. Auch Tasten lassen sich tauschen, zum Beispiel Alt und Meta.
 - **Zeigt, wo die Maus ist.** Auf Wunsch werden die Bildschirme dunkler, die sie verlassen hat, bis sie zurückkommt oder jemand den Rechner direkt benutzt.
 - **Sperrt, weckt und hält wach.** Alle Rechner zusammen sperren, die anderen wach halten, solange du an einem arbeitest, und einen schlafenden über das Netzwerk aufwecken.
-- **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort.
+- **Kommt immer zurück.** Bricht die Verbindung ab, ist die Maus nach höchstens drei Sekunden wieder da. Eine Notfall-Taste holt sie sofort. Nach dem Aufwachen verbinden sich die Rechner in wenigen Sekunden wieder.
 - **Ziehen bleibt sicher.** Mit gedrückter Maustaste wechselt die Maus nicht.
 - **Hält sich im Hintergrund.** Läuft im Tray, zeigt dort den Zustand und lässt sich dort pausieren, startet auf Wunsch beim Anmelden und aktualisiert sich und die anderen Rechner mit einem Klick.
 - **Sieht aus, wie du willst.** Neun Designs, neun Akzentfarben, Deutsch und Englisch.
@@ -95,11 +96,11 @@ Beim nächsten Mal genügt der Start auf beiden Rechnern. **Rechner hinzufügen*
 
 ### Der andere Rechner wird nicht gefunden
 
-Trag im Fenster seine Adresse ein. Auf mindestens einem Rechner muss die Firewall den UDP-Port 24850 durchlassen. War ein Rechner schon gekoppelt, wähle dort **Rechner hinzufügen**.
+Trag im Fenster seine Adresse ein. Auf mindestens einem Rechner muss die Firewall den UDP-Port 24850 durchlassen. War ein Rechner schon gekoppelt, wähle dort **Rechner hinzufügen**. Bei gekoppelten Rechnern hilft der Selbsttest: Unter Windows gibt er Borderust in der Firewall frei, unter Linux zeigt er den passenden Befehl für ufw oder firewalld.
 
 ### Etwas geht nicht
 
-**Einstellungen → Programm → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt. **Diagnose kopieren** legt das Ergebnis samt den letzten Fehlern in die Zwischenablage, zum Beispiel für ein Issue.
+**Einstellungen → Programm → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt. **Diagnose kopieren** legt das Ergebnis samt den letzten Fehlern und dem letzten Absturz in die Zwischenablage, zum Beispiel für ein Issue.
 
 ## Datenschutz
 
@@ -111,6 +112,7 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
 - Andere Linux-Desktops als KDE sind nicht getestet.
 - Kopierte Dateien: zusammen bis 16 GB, ohne Umstellung 1 GB. Verknüpfungen in Ordnern bleiben außen vor.
+- Passwörter erkennt Borderust nur, wenn der Passwort-Manager sie markiert. Das tut zum Beispiel KeePassXC, Browser-Erweiterungen meist nicht. Selbst markierter Text wird normal geteilt.
 - Unter Linux sperren Spiele im Vollbild die Maus nicht. Die Wartezeit am Rand hilft.
 - Aufwecken geht nur über Kabel und wenn es im BIOS und im System erlaubt ist.
 

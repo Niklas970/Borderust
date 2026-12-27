@@ -24,7 +24,7 @@ use tokio::{
 use crate::{
     awake,
     clipboard::Clipboard,
-    config::{Config, Feel, Peer, Settings},
+    config::{Config, Feel, Peer, Settings, Shortcut},
     device::{self, Mouse, Step, Watch},
     dim,
     discovery::Discovery,
@@ -38,11 +38,12 @@ use crate::{
     notice,
     pairing::{self, Ask},
     protocol::Edge,
+    ring,
     screen::Passage,
     selftest::{self, Check, Facts},
     share::{self, Event, Order, Overview, Tools},
     tls::Trust,
-    tr, wake,
+    tr, transfer, wake,
 };
 
 pub const DEFAULT_PORT: u16 = 24850;
@@ -105,8 +106,11 @@ pub enum Command {
     Feel(Fingerprint, Feel),
     /// The part of the edge that leads to a peer. Nothing for all of it.
     Passage(Fingerprint, Option<Passage>),
-    /// The keys that bring the mouse to a peer, or to the one visited last.
-    Shortcut(Option<Fingerprint>, Option<Combination>),
+    Shortcut(Shortcut, Option<Combination>),
+    /// Whether copied things go to a peer and come from it.
+    ShareClipboard(Fingerprint, bool),
+    /// Sends these files to a peer.
+    SendFiles(Fingerprint, Vec<PathBuf>),
     Remove(Fingerprint),
     Wake(Fingerprint),
     /// This computer is updating, the others should follow.
@@ -131,6 +135,8 @@ pub struct Folders {
     pub config: PathBuf,
     /// Files that arrive with the clipboard. Emptied at every start.
     pub received: PathBuf,
+    /// Files that a peer sends directly.
+    pub downloads: PathBuf,
 }
 
 /// Starts right away.
@@ -158,6 +164,7 @@ async fn run(
     status: &UnboundedSender<Status>,
 ) {
     share::clean(&folders.received);
+    transfer::clean_unfinished(&folders.downloads);
     let store = Store {
         dir: &folders.config,
         status,
@@ -214,11 +221,24 @@ async fn run(
                             peer.passage = passage;
                         }
                     }),
-                    Some(Command::Shortcut(who, keys)) => {
-                        store.change(|config| config.set_shortcut(who, keys));
+                    Some(Command::Shortcut(which, keys)) => {
+                        store.change(|config| config.set_shortcut(which, keys));
+                    }
+                    Some(Command::ShareClipboard(who, on)) => store.change(|config| {
+                        if let Some(peer) = config.peer_mut(who) {
+                            peer.clipboard = on;
+                        }
+                    }),
+                    Some(Command::SendFiles(who, paths)) => {
+                        store.order(Order::SendFiles(who, paths));
                     }
                     Some(Command::Wake(who)) => store.wake(who),
-                    Some(Command::UpdateOthers) => store.order(Order::UpdateOthers),
+                    Some(Command::UpdateOthers) => {
+                        store.order(Order::UpdateOthers);
+                        if let Some(sharing) = &*store.sharing.borrow() {
+                            sharing.follow.send_replace(());
+                        }
+                    }
                     Some(Command::CancelTransfer(who)) => {
                         store.order(Order::CancelTransfer(who));
                     }
@@ -253,6 +273,8 @@ struct Running {
     orders: UnboundedSender<Order>,
     everyone: Everyone,
     clipboard: bool,
+    /// Asks the peers that run another version to update.
+    follow: watch::Sender<()>,
 }
 
 impl Store<'_> {
@@ -334,6 +356,18 @@ impl Store<'_> {
             Event::Update => self.report(Status::UpdateWanted),
             Event::FilesArrived => {
                 self.notice(tr!("Kopierte Dateien sind da", "The copied files are here"))
+            }
+            Event::FilesSaved => self.notice(tr!(
+                "Neue Dateien sind im Ordner Downloads",
+                "New files are in the Downloads folder"
+            )),
+            Event::FilesSent => {
+                self.notice(tr!("Dateien sind angekommen", "The files have arrived"))
+            }
+            Event::Shown(at) => {
+                if self.config.borrow().settings.ring {
+                    ring::show(at);
+                }
             }
             Event::NotSent(reason) => self.notice(reason),
             Event::Arrange(who, edge) => self.change(|config| config.arrange(who, edge)),
@@ -464,7 +498,9 @@ impl Job<'_> {
             active: awake::active(),
             keep_awake: awake::keeper(),
             folder: self.folders.received.clone(),
+            downloads: self.folders.downloads.clone(),
         };
+        let (follow_in, follow) = watch::channel(());
         let (orders_in, orders) = unbounded_channel();
         // The settings may have changed while the desktop was asking.
         let config = self.store.config();
@@ -474,6 +510,7 @@ impl Job<'_> {
             orders: orders_in,
             everyone: everyone.clone(),
             clipboard: tools.clipboard.is_some(),
+            follow: follow_in,
         }));
         let (links_in, links) = mpsc::channel(4);
         let own = identity.fingerprint();
@@ -482,7 +519,7 @@ impl Job<'_> {
         // Ends the links with it, so sharing can put everything back in place.
         let connecting = async {
             tokio::select! {
-                result = meeting::stay_connected(port, own, everyone, peers, links_in) => result,
+                result = meeting::stay_connected(port, own, everyone, peers, follow, links_in) => result,
                 () = self.stop.notified() => Ok(()),
             }
         };

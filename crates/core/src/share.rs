@@ -3,7 +3,10 @@
 use std::{
     net::SocketAddrV4,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -13,7 +16,7 @@ use tokio::{
         mpsc::{Receiver, UnboundedReceiver, UnboundedSender, unbounded_channel},
         watch,
     },
-    task::{AbortHandle, JoinHandle},
+    task::{AbortHandle, JoinHandle, JoinSet},
     time::{MissedTickBehavior, interval, sleep},
 };
 
@@ -30,9 +33,9 @@ use crate::{
     lock,
     meeting::Arrival,
     protocol::{Edge, Message, Motion},
-    screen::Rect,
+    screen::{Point, Rect},
     tr,
-    transfer::{self, Progress},
+    transfer::{self, Incoming, Progress},
 };
 
 /// While files are on their way.
@@ -71,6 +74,8 @@ pub struct Overview {
     pub monitors: Vec<Rect>,
     pub place: Place,
     pub computers: Vec<Computer>,
+    /// The mouse does not leave the computer on which it is.
+    pub stay: bool,
 }
 
 impl Overview {
@@ -81,6 +86,13 @@ impl Overview {
 
     /// What to tell the user about where the mouse went since `last`.
     pub fn notice(&self, last: &Self) -> Option<String> {
+        if self.stay != last.stay {
+            return Some(if self.stay {
+                tr!("Maus wird festgehalten", "Mouse is kept here")
+            } else {
+                tr!("Maus darf wieder wechseln", "Mouse may leave again")
+            });
+        }
         if self.place == last.place {
             return None;
         }
@@ -113,6 +125,12 @@ pub enum Event {
     Update,
     /// Files from a peer are in the clipboard.
     FilesArrived,
+    /// Files a peer has sent are on the disk.
+    FilesSaved,
+    /// The peer has all files that were sent to it.
+    FilesSent,
+    /// The mouse arrived here.
+    Shown(Point),
     /// Why something copied did not reach the peer.
     NotSent(String),
 }
@@ -134,6 +152,8 @@ pub enum Order {
     UpdateOthers,
     /// Ends the transfers from and to this peer.
     CancelTransfer(Fingerprint),
+    /// Sends these files to a peer.
+    SendFiles(Fingerprint, Vec<PathBuf>),
 }
 
 /// What sharing works with, apart from the mouse and the links.
@@ -152,6 +172,8 @@ pub struct Tools {
     pub keep_awake: UnboundedSender<()>,
     /// For files that arrive with the clipboard.
     pub folder: PathBuf,
+    /// For files that a peer sends directly.
+    pub downloads: PathBuf,
 }
 
 enum News {
@@ -163,6 +185,9 @@ enum News {
     Clipboard(Mark),
     FilesArrived(Mark),
     NotSent(Mark, String),
+    FilesSaved,
+    /// Whether the files sent directly have left, or why not.
+    Sent(Result<(), String>),
     Lost,
 }
 
@@ -178,6 +203,14 @@ struct Active {
     sending: Option<(Mark, AbortHandle)>,
     outgoing: Arc<Progress>,
     incoming: Arc<Progress>,
+    /// Files that do not belong to the clipboard.
+    direct: Option<AbortHandle>,
+    direct_outgoing: Arc<Progress>,
+    direct_incoming: Arc<Progress>,
+    /// The peer takes what is copied here.
+    wanted: bool,
+    /// This computer takes what is copied there.
+    accepts: Arc<AtomicBool>,
     version: Option<String>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -194,7 +227,10 @@ impl Active {
                 total,
             })
         };
-        transfer(false, &self.incoming).or_else(|| transfer(true, &self.outgoing))
+        transfer(false, &self.direct_incoming)
+            .or_else(|| transfer(true, &self.direct_outgoing))
+            .or_else(|| transfer(false, &self.incoming))
+            .or_else(|| transfer(true, &self.outgoing))
     }
 }
 
@@ -205,6 +241,9 @@ impl Drop for Active {
             task.abort();
         }
         if let Some((_, task)) = &self.sending {
+            task.abort();
+        }
+        if let Some(task) = &self.direct {
             task.abort();
         }
     }
@@ -230,30 +269,75 @@ async fn read_motions(id: usize, channel: Channel, inbox: Inbox) {
     }
 }
 
-async fn read_clipboard(
+/// Takes what a peer copied and what it sends directly.
+struct Intake {
     id: usize,
     channel: Channel,
-    clipboard: Clipboard,
+    clipboard: Option<Clipboard>,
+    accepts: Arc<AtomicBool>,
     folder: PathBuf,
     progress: Arc<Progress>,
+    downloads: PathBuf,
+    direct_progress: Arc<Progress>,
     inbox: Inbox,
-) {
-    while let Ok(received) = transfer::receive(&channel, &folder, &progress).await {
-        let content = match received {
-            Ok(content) => content,
-            Err(error) => {
-                journal::note(format!("{error:#}"));
+}
+
+impl Intake {
+    async fn run(self) {
+        // Large files must not hold up the clipboard. Ends with this task.
+        let mut direct = JoinSet::new();
+        loop {
+            let incoming = tokio::select! {
+                incoming = transfer::next(&self.channel) => incoming,
+                Some(_) = direct.join_next() => continue,
+            };
+            let Ok(incoming) = incoming else {
+                return;
+            };
+            let read = match incoming {
+                Ok(incoming) if incoming.is_direct() => {
+                    direct.spawn(self.save(incoming));
+                    continue;
+                }
+                Ok(incoming) if self.accepts.load(Ordering::Relaxed) => {
+                    incoming.read(&self.folder, &self.progress).await
+                }
+                // Copied before the peer knew that nobody wants it.
+                Ok(_) => continue,
+                Err(error) => Err(error),
+            };
+            let content = match read {
+                Ok(content) => content,
+                Err(error) => {
+                    journal::note(format!("{error:#}"));
+                    continue;
+                }
+            };
+            let news = match content {
+                Content::Files(_) => News::FilesArrived,
+                _ => News::Clipboard,
+            };
+            let Some(clipboard) = &self.clipboard else {
                 continue;
+            };
+            if let Some(mark) = clipboard.write(content).await
+                && self.inbox.send((self.id, news(mark))).is_err()
+            {
+                return;
             }
-        };
-        let news = match content {
-            Content::Files(_) => News::FilesArrived,
-            _ => News::Clipboard,
-        };
-        if let Some(mark) = clipboard.write(content).await
-            && inbox.send((id, news(mark))).is_err()
-        {
-            return;
+        }
+    }
+
+    fn save(&self, incoming: Incoming) -> impl Future<Output = ()> + use<> {
+        let (id, inbox) = (self.id, self.inbox.clone());
+        let (folder, progress) = (self.downloads.clone(), self.direct_progress.clone());
+        async move {
+            match incoming.read(&folder, &progress).await {
+                Ok(_) => {
+                    let _ = inbox.send((id, News::FilesSaved));
+                }
+                Err(error) => journal::note(format!("{error:#}")),
+            }
         }
     }
 }
@@ -340,6 +424,7 @@ pub async fn run(
                     share.outdated.retain(|(known, _)| *known != who);
                     share.outdated.push((who, version));
                 }
+                Some(Arrival::UpdateWanted) => (share.watcher)(Event::Update),
                 None => {
                     // Leaves neither a hidden mouse nor a held key behind.
                     while let Some(link) = share.links.first() {
@@ -352,6 +437,7 @@ pub async fn run(
             Some(order) = orders.recv() => match order {
                 Order::Configure(config) => share.configure(config).await,
                 Order::CancelTransfer(who) => share.cancel_transfer(who),
+                Order::SendFiles(who, paths) => share.send_files(who, paths),
                 Order::UpdateOthers => share.send_all(&Message::Update).await,
             },
             // While the mouse is away, this is only its own movement.
@@ -382,11 +468,20 @@ impl<W: FnMut(Event)> Share<W> {
 
     async fn handle(&mut self, input: Input) {
         let before = self.engine.place();
+        let stayed = self.engine.stays();
         for output in self.engine.handle(input) {
             // Failures need no handling here: a dead link reports itself
             // through the inbox, a dead mouse through its event channel.
             match output {
                 Output::Device(command) => {
+                    let arrives = match (before, &command) {
+                        (Place::Away(_), DeviceCommand::Release { at }) => *at,
+                        (Place::Home, DeviceCommand::MoveTo(at)) => Some(*at),
+                        _ => None,
+                    };
+                    if let Some(at) = arrives {
+                        (self.watcher)(Event::Shown(at));
+                    }
                     let _ = self.commands.send(command);
                 }
                 Output::Send(edge, message) => {
@@ -400,6 +495,9 @@ impl<W: FnMut(Event)> Share<W> {
                     }
                 }
             }
+        }
+        if stayed != self.engine.stays() {
+            let _ = self.commands.send(DeviceCommand::Watch(self.watch()));
         }
         // Whoever moves on wants to paste over there what was copied here.
         let after = self.engine.place();
@@ -416,13 +514,24 @@ impl<W: FnMut(Event)> Share<W> {
         }
     }
 
+    /// What the device has to watch.
+    fn watch(&self) -> Watch {
+        Watch {
+            stay: self.engine.stays(),
+            ..Watch::new(&self.config)
+        }
+    }
+
     fn send_clipboard(&mut self, edge: Edge) {
-        let settings = self.settings();
-        let (enabled, files) = (settings.clipboard, settings.files);
+        let files = self.settings().files;
         let (inbox, clipboard) = (self.inbox.clone(), self.tools.clipboard.clone());
-        let (Some(clipboard), Some(link), true) = (clipboard, self.link(edge), enabled) else {
+        let (Some(clipboard), Some(link)) = (clipboard, self.link(edge)) else {
             return;
         };
+        // Who gives nothing takes nothing, and the other way round.
+        if !link.wanted || !link.accepts.load(Ordering::Relaxed) {
+            return;
+        }
         let sending = link.sending.as_ref().map(|(mark, _)| *mark);
         let (id, known) = (link.channel.id(), sending.or(link.mark));
         tokio::spawn(async move {
@@ -462,11 +571,40 @@ impl<W: FnMut(Event)> Share<W> {
         link.sending = Some((mark, task.abort_handle()));
     }
 
+    fn send_files(&mut self, who: Fingerprint, paths: Vec<PathBuf>) {
+        let inbox = self.inbox.clone();
+        let link = self.links.iter_mut().find(|l| l.who == who);
+        let Some(link) = link.filter(|_| !paths.is_empty()) else {
+            return;
+        };
+        if link.direct.is_some() {
+            (self.watcher)(Event::NotSent(tr!(
+                "Es sind noch Dateien unterwegs",
+                "Other files are still on their way"
+            )));
+            return;
+        }
+        let progress = Arc::new(Progress::default());
+        link.direct_outgoing = progress.clone();
+        let (id, channel) = (link.channel.id(), link.channel.clone());
+        let task = tokio::spawn(async move {
+            let sent = transfer::send_directly(&channel, paths, &progress).await;
+            let sent = sent.map_err(|error| format!("{error:#}"));
+            let _ = inbox.send((id, News::Sent(sent)));
+        });
+        link.direct = Some(task.abort_handle());
+    }
+
     fn cancel_transfer(&mut self, who: Fingerprint) {
         let Some(link) = self.links.iter_mut().find(|l| l.who == who) else {
             return;
         };
         link.incoming.cancel();
+        link.direct_incoming.cancel();
+        if let Some(task) = link.direct.take() {
+            task.abort();
+            link.direct_outgoing = Arc::default();
+        }
         if let Some((mark, task)) = link.sending.take() {
             task.abort();
             link.outgoing = Arc::default();
@@ -499,6 +637,17 @@ impl<W: FnMut(Event)> Share<W> {
                 journal::note(&reason);
                 (self.watcher)(Event::NotSent(reason));
             }
+            News::FilesSaved => (self.watcher)(Event::FilesSaved),
+            News::Sent(sent) => {
+                link.direct = None;
+                (self.watcher)(match sent {
+                    Ok(()) => Event::FilesSent,
+                    Err(reason) => {
+                        journal::note(&reason);
+                        Event::NotSent(reason)
+                    }
+                });
+            }
             News::Motion(motion) => self.handle(Input::Motion(edge, motion)).await,
             News::Message(Message::Screens(monitors)) => link.monitors = monitors,
             News::Message(Message::Arrange { edge: wish }) => {
@@ -510,6 +659,7 @@ impl<W: FnMut(Event)> Share<W> {
             News::Message(Message::Program { version }) => {
                 link.version = discovery::plain_version(&version).filter(|v| v != VERSION);
             }
+            News::Message(Message::Clipboard { wanted }) => link.wanted = wanted,
             News::Message(Message::Update) => (self.watcher)(Event::Update),
             News::Message(Message::Active) => {
                 if self.settings().keep_awake {
@@ -552,22 +702,25 @@ impl<W: FnMut(Event)> Share<W> {
 
         let (id, channel) = (link.channel.id(), link.channel.clone());
         let incoming = Arc::new(Progress::default());
-        let mut tasks = vec![
+        let direct_incoming = Arc::new(Progress::default());
+        let wanted = self.config.shares_clipboard(link.peer);
+        let accepts = Arc::new(AtomicBool::new(wanted));
+        let intake = Intake {
+            id,
+            channel: channel.clone(),
+            clipboard: self.tools.clipboard.clone(),
+            accepts: accepts.clone(),
+            folder: self.tools.folder.clone(),
+            progress: incoming.clone(),
+            downloads: self.tools.downloads.clone(),
+            direct_progress: direct_incoming.clone(),
+            inbox: self.inbox.clone(),
+        };
+        let tasks = vec![
             tokio::spawn(read_messages(id, link.receiver, self.inbox.clone())),
-            tokio::spawn(read_motions(id, channel.clone(), self.inbox.clone())),
+            tokio::spawn(read_motions(id, channel, self.inbox.clone())),
+            tokio::spawn(intake.run()),
         ];
-        if let Some(clipboard) = self.tools.clipboard.clone() {
-            let folder = self.tools.folder.clone();
-            let inbox = self.inbox.clone();
-            tasks.push(tokio::spawn(read_clipboard(
-                id,
-                channel,
-                clipboard,
-                folder,
-                incoming.clone(),
-                inbox,
-            )));
-        }
         self.links.push(Active {
             who: link.peer,
             edge,
@@ -578,6 +731,11 @@ impl<W: FnMut(Event)> Share<W> {
             sending: None,
             outgoing: Arc::default(),
             incoming,
+            direct: None,
+            direct_outgoing: Arc::default(),
+            direct_incoming,
+            wanted: true,
+            accepts,
             version: None,
             tasks,
         });
@@ -585,6 +743,7 @@ impl<W: FnMut(Event)> Share<W> {
         if let Some(link) = self.link(edge) {
             let version = VERSION.to_owned();
             let _ = link.sender.send(&Message::Program { version }).await;
+            let _ = link.sender.send(&Message::Clipboard { wanted }).await;
         }
         self.told_active = None;
         self.tell_screens().await;
@@ -661,11 +820,18 @@ impl<W: FnMut(Event)> Share<W> {
         for (_, new) in &moved {
             self.handle(Input::LinkUp(*new)).await;
         }
-        let watch = Watch::new(&config);
-        if watch != Watch::new(&self.config) {
+        for link in &mut self.links {
+            let wanted = config.shares_clipboard(link.who);
+            if link.accepts.swap(wanted, Ordering::Relaxed) != wanted {
+                let _ = link.sender.send(&Message::Clipboard { wanted }).await;
+            }
+        }
+        let before = self.watch();
+        self.config = config;
+        let watch = self.watch();
+        if watch != before {
             let _ = self.commands.send(DeviceCommand::Watch(watch));
         }
-        self.config = config;
     }
 
     fn report(&mut self) {
@@ -700,6 +866,7 @@ impl<W: FnMut(Event)> Share<W> {
             monitors: self.engine.screen().monitors().to_vec(),
             place: self.engine.place(),
             computers: computers.collect(),
+            stay: self.engine.stays(),
         };
         if self.last.as_ref() != Some(&overview) {
             self.last = Some(overview.clone());

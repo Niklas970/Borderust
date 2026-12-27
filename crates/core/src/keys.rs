@@ -6,7 +6,11 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{config::HoldKey, protocol::Key, tr};
+use crate::{
+    config::{HoldKey, Swap},
+    protocol::Key,
+    tr,
+};
 
 const ESC: Key = Key(1);
 const LEFT_CTRL: Key = Key(29);
@@ -18,12 +22,33 @@ const SPACE: Key = Key(57);
 #[cfg(test)]
 const SCROLL_LOCK: Key = Key(70);
 const RIGHT_CTRL: Key = Key(97);
+const CAPS_LOCK: Key = Key(58);
 const LEFT_SUPER: Key = Key(125);
 const RIGHT_SUPER: Key = Key(126);
 
 const SHIFT: [Key; 2] = [LEFT_SHIFT, RIGHT_SHIFT];
 const CTRL: [Key; 2] = [LEFT_CTRL, RIGHT_CTRL];
 const SUPER: [Key; 2] = [LEFT_SUPER, RIGHT_SUPER];
+
+impl Swap {
+    /// The key that arrives at the peer. The right Alt stays, because many
+    /// layouts need it for typing.
+    pub fn apply(self, key: Key) -> Key {
+        let pairs: &[(Key, Key)] = match self {
+            Self::None => &[],
+            Self::AltMeta => &[(LEFT_ALT, LEFT_SUPER)],
+            Self::CtrlMeta => &[(LEFT_CTRL, LEFT_SUPER), (RIGHT_CTRL, RIGHT_SUPER)],
+            Self::CtrlAlt => &[(LEFT_CTRL, LEFT_ALT)],
+            Self::CapsCtrl => &[(CAPS_LOCK, LEFT_CTRL)],
+        };
+        let other = pairs.iter().find_map(|(a, b)| match key {
+            key if key == *a => Some(*b),
+            key if key == *b => Some(*a),
+            _ => None,
+        });
+        other.unwrap_or(key)
+    }
+}
 
 /// Windows scan codes that differ from the evdev code: evdev, scan code, and
 /// whether it belongs to the extended block.

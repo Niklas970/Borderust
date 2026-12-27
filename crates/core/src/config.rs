@@ -31,15 +31,45 @@ pub struct Peer {
     /// Brings the mouse to this peer, and back again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<Combination>,
+    /// Copied things go there and come from there, if the settings allow it.
+    #[serde(default = "yes")]
+    pub clipboard: bool,
 }
 
-/// How the mouse of this computer behaves on a peer.
+fn yes() -> bool {
+    true
+}
+
+/// How the mouse and the keyboard of this computer behave on a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Feel {
-    /// Factor for its movements.
+    /// Factor for the movements of the mouse.
     pub speed: f32,
     pub invert_scroll: bool,
+    pub swap: Swap,
+}
+
+/// Two keys that trade places on a peer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Swap {
+    #[default]
+    None,
+    AltMeta,
+    CtrlMeta,
+    CtrlAlt,
+    CapsCtrl,
+}
+
+/// What a keyboard shortcut does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Brings the mouse to the peer visited last, and back again.
+    Last,
+    /// Brings the mouse to this peer, and back again.
+    Peer(Fingerprint),
+    /// Keeps the mouse where it is, until it is pressed again.
+    Stay,
 }
 
 impl Default for Feel {
@@ -47,6 +77,7 @@ impl Default for Feel {
         Self {
             speed: 1.0,
             invert_scroll: false,
+            swap: Swap::None,
         }
     }
 }
@@ -95,6 +126,9 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub switch_key: Option<Combination>,
+    /// Keeps the mouse where it is, until it is pressed again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stay_key: Option<Combination>,
     pub lock_together: bool,
     /// Working on one computer keeps the others awake.
     pub keep_awake: bool,
@@ -102,6 +136,8 @@ pub struct Settings {
     pub dim: u8,
     /// Say on the screen where the mouse went.
     pub notice: bool,
+    /// Show where the mouse arrives.
+    pub ring: bool,
     pub language: Language,
     /// Name of the look and of the accent colour. Empty for the usual one.
     pub look: String,
@@ -122,10 +158,12 @@ impl Default for Settings {
             hold_key: HoldKey::None,
             fullscreen_lock: true,
             switch_key: None,
+            stay_key: None,
             lock_together: false,
             keep_awake: true,
             dim: 0,
             notice: true,
+            ring: true,
             language: Language::System,
             look: String::new(),
             accent: String::new(),
@@ -197,6 +235,7 @@ impl Config {
         if let Some(known) = self.peer(peer.fingerprint) {
             peer.feel = known.feel;
             peer.shortcut.clone_from(&known.shortcut);
+            peer.clipboard = known.clipboard;
         }
         self.peers.retain(|p| p.fingerprint != peer.fingerprint);
         if let Some(free) = self.free_edge(peer.edge) {
@@ -232,18 +271,26 @@ impl Config {
         }
     }
 
-    /// Sets the combination for one peer, or for the one visited last. A
-    /// combination does only one thing, so it is taken from wherever it was.
-    pub fn set_shortcut(&mut self, who: Option<Fingerprint>, new: Option<Combination>) {
+    /// A combination does only one thing, so it is taken from wherever it was.
+    pub fn set_shortcut(&mut self, which: Shortcut, new: Option<Combination>) {
         let peers = self.peers.iter_mut();
-        let peers = peers.map(|p| (Some(p.fingerprint), &mut p.shortcut));
-        for (place, shortcut) in peers.chain([(None, &mut self.settings.switch_key)]) {
-            if place == who {
+        let peers = peers.map(|p| (Shortcut::Peer(p.fingerprint), &mut p.shortcut));
+        let others = [
+            (Shortcut::Last, &mut self.settings.switch_key),
+            (Shortcut::Stay, &mut self.settings.stay_key),
+        ];
+        for (place, shortcut) in peers.chain(others) {
+            if place == which {
                 shortcut.clone_from(&new);
             } else if new.is_some() && *shortcut == new {
                 *shortcut = None;
             }
         }
+    }
+
+    /// Whether copied things go to this peer and come from it.
+    pub fn shares_clipboard(&self, who: Fingerprint) -> bool {
+        self.settings.clipboard && self.peer(who).is_some_and(|p| p.clipboard)
     }
 
     pub fn passages(&self) -> Vec<(Edge, Passage)> {
@@ -326,6 +373,7 @@ mod tests {
             feel: Feel::default(),
             passage: None,
             shortcut: None,
+            clipboard: true,
         }
     }
 
@@ -347,9 +395,9 @@ mod tests {
             key,
             ..Combination::default()
         };
-        config.set_shortcut(None, Some(keys(30)));
+        config.set_shortcut(Shortcut::Last, Some(keys(30)));
         let who = config.peers[0].fingerprint;
-        config.set_shortcut(Some(who), Some(keys(48)));
+        config.set_shortcut(Shortcut::Peer(who), Some(keys(48)));
         config.save(dir.path()).unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), config);
     }
@@ -369,6 +417,7 @@ mod tests {
         let expected = Feel {
             speed,
             invert_scroll,
+            ..Feel::default()
         };
         assert!(config.peers.iter().all(|p| p.feel == expected));
     }
@@ -379,12 +428,15 @@ mod tests {
         config.add(peer("a", Edge::Left));
         let who = config.peers[0].fingerprint;
         let keys = Some(Combination::default());
-        config.set_shortcut(None, keys.clone());
-        config.set_shortcut(Some(who), keys.clone());
+        config.set_shortcut(Shortcut::Last, keys.clone());
+        config.set_shortcut(Shortcut::Peer(who), keys.clone());
         assert_eq!(config.settings.switch_key, None);
         assert_eq!(config.peers[0].shortcut, keys);
-        config.set_shortcut(None, None);
+        config.set_shortcut(Shortcut::Last, None);
         assert_eq!(config.peers[0].shortcut, keys);
+        config.set_shortcut(Shortcut::Stay, keys.clone());
+        assert_eq!(config.settings.stay_key, keys);
+        assert_eq!(config.peers[0].shortcut, None);
     }
 
     #[test]

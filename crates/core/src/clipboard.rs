@@ -13,9 +13,9 @@ use anyhow::{Context, Result, ensure};
 use arboard::ImageData;
 use tokio::sync::oneshot;
 
-/// Larger pictures are not worth the wait.
 use crate::journal;
 
+/// Larger pictures are not worth the wait.
 const MAX_PIXELS: usize = 64_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,7 +30,8 @@ pub enum Content {
 pub type Mark = u64;
 
 pub enum Request {
-    /// Answers with nothing if the clipboard still holds what `known` marks.
+    /// Answers with nothing if the clipboard still holds what `known` marks, or
+    /// a secret.
     Read {
         known: Option<Mark>,
         files: bool,
@@ -123,7 +124,79 @@ fn mark_files(paths: &[PathBuf]) -> Mark {
     mark((paths, paths.iter().map(state).collect::<Vec<_>>()))
 }
 
+/// Password managers mark what must not be kept or passed on.
+#[cfg(target_os = "linux")]
+fn is_secret() -> bool {
+    use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
+    // Set by KeePassXC and others, read by KDE.
+    const HINT: &str = "x-kde-passwordManagerHint";
+    get_mime_types(ClipboardType::Regular, Seat::Unspecified)
+        .is_ok_and(|kinds| kinds.contains(HINT))
+}
+
+#[cfg(windows)]
+fn is_secret() -> bool {
+    use windows_sys::{
+        Win32::System::{
+            DataExchange::{
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+                RegisterClipboardFormatW,
+            },
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+        w,
+    };
+    // SAFETY: the names are constant strings with an end mark.
+    let (hidden, ignored, history) = unsafe {
+        (
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
+            RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
+            RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+        )
+    };
+    // SAFETY: plain function call without pointers.
+    let offers = |format| unsafe { IsClipboardFormatAvailable(format) != 0 };
+    if offers(hidden) || offers(ignored) {
+        return true;
+    }
+    if !offers(history) {
+        return false;
+    }
+    // SAFETY: the memory belongs to the clipboard, which stays open while it is
+    // read, and it is at least as large as what is read.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            // Better not sent than given away.
+            return true;
+        }
+        let data = GetClipboardData(history);
+        let mut allowed = false;
+        if !data.is_null() && GlobalSize(data) >= size_of::<u32>() {
+            let value = GlobalLock(data).cast::<u32>();
+            if !value.is_null() {
+                allowed = value.read_unaligned() != 0;
+                GlobalUnlock(data);
+            }
+        }
+        CloseClipboard();
+        !allowed
+    }
+}
+
 fn read(
+    clipboard: &mut arboard::Clipboard,
+    known: Option<Mark>,
+    files: bool,
+) -> Option<(Mark, Content)> {
+    if is_secret() {
+        return None;
+    }
+    let content = read_content(clipboard, known, files)?;
+    // It may have been copied just now.
+    (!is_secret()).then_some(content)
+}
+
+fn read_content(
     clipboard: &mut arboard::Clipboard,
     known: Option<Mark>,
     files: bool,

@@ -44,17 +44,29 @@ pub struct Watch {
     /// Has to be held meanwhile.
     pub hold_key: HoldKey,
     pub fullscreen_lock: bool,
-    /// What these keys bring the mouse to: the peer at this side, or the one
-    /// visited last.
-    pub shortcuts: Vec<(Combination, Option<Edge>)>,
+    /// The mouse stays, unless a shortcut sends it away.
+    pub stay: bool,
+    pub shortcuts: Vec<(Combination, Action)>,
+}
+
+/// What a shortcut does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Brings the mouse to the peer at this side, or to the one visited last,
+    /// and back again.
+    Switch(Option<Edge>),
+    /// Keeps the mouse where it is, or lets it go again.
+    Stay,
 }
 
 impl Watch {
     pub fn new(config: &Config) -> Self {
         let settings = &config.settings;
-        let last = settings.switch_key.clone().map(|keys| (keys, None));
+        let last = settings.switch_key.clone();
+        let last = last.map(|keys| (keys, Action::Switch(None)));
+        let stay = settings.stay_key.clone().map(|keys| (keys, Action::Stay));
         let peers = config.peers.iter();
-        let peers = peers.filter_map(|p| Some((p.shortcut.clone()?, Some(p.edge))));
+        let peers = peers.filter_map(|p| Some((p.shortcut.clone()?, Action::Switch(Some(p.edge)))));
         Self {
             edges: config.peers.iter().map(|p| p.edge).collect(),
             passages: config.passages(),
@@ -63,15 +75,16 @@ impl Watch {
             corner: settings.corner,
             hold_key: settings.hold_key,
             fullscreen_lock: settings.fullscreen_lock,
-            shortcuts: last.into_iter().chain(peers).collect(),
+            stay: false,
+            shortcuts: last.into_iter().chain(stay).chain(peers).collect(),
         }
     }
 
-    /// Where the shortcut that was just completed leads to.
-    fn shortcut(&self, held: &Held, pressed: Key) -> Option<Option<Edge>> {
+    /// What the shortcut that was just completed does.
+    fn shortcut(&self, held: &Held, pressed: Key) -> Option<Action> {
         let mut shortcuts = self.shortcuts.iter();
         let used = shortcuts.find(|(keys, _)| held.is(keys, pressed));
-        used.map(|(_, edge)| *edge)
+        used.map(|(_, action)| *action)
     }
 }
 
@@ -104,6 +117,8 @@ pub enum CaptureEvent {
     /// The mouse was released without a command, for example because someone
     /// pressed the emergency key.
     Stopped,
+    /// The shortcut for [`Action::Stay`] was pressed.
+    Stay,
     ScreenChanged(Screen),
 }
 

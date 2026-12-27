@@ -1,9 +1,12 @@
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    path::Path,
+};
 
 use borderust_core::{
     clipboard::Content,
     identity::Identity,
-    link::Port,
+    link::{Channel, Port},
     protocol::{Key, Message, Motion},
     tls::Trust,
     transfer::{self, Progress},
@@ -78,6 +81,16 @@ async fn strangers_are_refused() {
     }
 }
 
+async fn receive(
+    channel: &Channel,
+    folder: &Path,
+    progress: &Progress,
+) -> anyhow::Result<anyhow::Result<Content>> {
+    let incoming = transfer::next(channel).await??;
+    assert!(!incoming.is_direct());
+    Ok(incoming.read(folder, progress).await)
+}
+
 #[tokio::test]
 async fn the_clipboard_travels() {
     let (a, b) = (identity(), identity());
@@ -99,7 +112,7 @@ async fn the_clipboard_travels() {
         Content::Text("Grüße".repeat(10_000)),
         Content::Image(vec![1; 500_000]),
     ] {
-        let receive = transfer::receive(&server.channel, target.path(), &progress);
+        let receive = receive(&server.channel, target.path(), &progress);
         let (sent, received) = tokio::join!(
             transfer::send(&client.channel, &content, LIMIT, &progress),
             receive
@@ -109,7 +122,7 @@ async fn the_clipboard_travels() {
     }
     for folder in ["1", "2"] {
         let content = Content::Files(files.clone());
-        let receive = transfer::receive(&server.channel, target.path(), &progress);
+        let receive = receive(&server.channel, target.path(), &progress);
         let (sent, received) = tokio::join!(
             transfer::send(&client.channel, &content, LIMIT, &progress),
             receive
@@ -127,7 +140,7 @@ async fn the_clipboard_travels() {
     std::fs::create_dir(source.path().join("Fotos").join("leer")).unwrap();
     std::fs::write(inner.join("a.jpg"), &big).unwrap();
     let content = Content::Files(vec![source.path().join("Fotos")]);
-    let receive = transfer::receive(&server.channel, target.path(), &progress);
+    let receive = receive(&server.channel, target.path(), &progress);
     let (sent, received) = tokio::join!(
         transfer::send(&client.channel, &content, LIMIT, &progress),
         receive
@@ -168,7 +181,7 @@ async fn a_cancelled_transfer_leaves_nothing_behind() {
     };
     let (sent, received, ()) = tokio::join!(
         transfer::send(&client.channel, &content, LIMIT, &outgoing),
-        transfer::receive(&server.channel, target.path(), &incoming),
+        receive(&server.channel, target.path(), &incoming),
         cancel
     );
     assert!(sent.is_err() && received.unwrap().is_err());
@@ -180,4 +193,50 @@ async fn a_cancelled_transfer_leaves_nothing_behind() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("the unfinished copy is still there");
+}
+
+#[tokio::test]
+async fn files_sent_directly_replace_nothing() {
+    let (a, b) = (identity(), identity());
+    let (port_a, addr) = open(&a, only(&b));
+    let (port_b, _) = open(&b, only(&a));
+    let (server, client) = tokio::join!(port_a.accept(), port_b.connect(addr));
+    let (server, client) = (server.unwrap(), client.unwrap());
+    let (source, target) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = source.path().join("a.txt");
+    let folder = source.path().join("v1.2");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("b"), "b").unwrap();
+    std::fs::write(target.path().join("a.txt"), "old").unwrap();
+    std::fs::create_dir(target.path().join("v1.2")).unwrap();
+    // Left over from a crash.
+    std::fs::create_dir(target.path().join(".borderust-1")).unwrap();
+    transfer::clean_unfinished(target.path());
+
+    let progress = Progress::default();
+    let receive = async {
+        let incoming = transfer::next(&server.channel).await.unwrap().unwrap();
+        assert!(incoming.is_direct());
+        incoming.read(target.path(), &progress).await.unwrap()
+    };
+    let outgoing = Progress::default();
+    let (sent, received) = tokio::join!(
+        transfer::send_directly(&client.channel, vec![file, folder], &outgoing),
+        receive
+    );
+    sent.unwrap();
+    let at = |name: &str| target.path().join(name);
+    let expected = vec![at("a (2).txt"), at("v1.2 (2)")];
+    assert_eq!(received, Content::Files(expected));
+    assert_eq!(std::fs::read(at("a.txt")).unwrap(), b"old");
+    assert_eq!(std::fs::read(at("a (2).txt")).unwrap(), b"new");
+    assert_eq!(std::fs::read(at("v1.2 (2)").join("b")).unwrap(), b"b");
+    for _ in 0..100 {
+        if !at(".borderust-1").exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the folder for unfinished files is still there");
 }
