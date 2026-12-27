@@ -202,7 +202,7 @@ mod tray {
         fn entry(label: String, wish: Wish) -> MenuItem<Self> {
             StandardItem {
                 label,
-                activate: Box::new(move |item: &mut Self| item.wish(wish)),
+                activate: Box::new(move |item: &mut Self, _| item.wish(wish)),
                 ..StandardItem::default()
             }
             .into()
@@ -240,7 +240,7 @@ mod tray {
             }
         }
 
-        fn activate(&mut self, _: i32, _: i32) {
+        fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
             self.wish(Wish::Show);
         }
 
@@ -253,7 +253,7 @@ mod tray {
             let pause = StandardItem {
                 label: self.state.pause_label(),
                 enabled: self.state.can_pause,
-                activate: Box::new(|item: &mut Self| item.wish(Wish::Pause)),
+                activate: Box::new(|item: &mut Self, _| item.wish(Wish::Pause)),
                 ..StandardItem::default()
             };
             vec![
