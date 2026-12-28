@@ -12,6 +12,6 @@ labels: bug
 
 **Borderust version** (at the top of the window):
 
-**Both systems** (Windows version, Linux distribution, KDE Plasma version):
+**Both systems** (Windows version, Linux distribution, KDE Plasma or GNOME version):
 
 **Screens** (number, resolution and scaling on each computer):

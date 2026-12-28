@@ -28,10 +28,18 @@ mod system {
     use futures_util::StreamExt;
     use tokio::sync::mpsc::UnboundedSender;
 
+    use crate::desktop::Desktop;
+
     async fn screen_saver() -> Result<Proxy<'static>> {
-        let name = "org.freedesktop.ScreenSaver";
+        let (name, path) = match Desktop::current() {
+            Desktop::Gnome => ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+            _ => (
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+            ),
+        };
         let connection = Connection::session().await?;
-        Ok(Proxy::new(&connection, name, "/org/freedesktop/ScreenSaver", name).await?)
+        Ok(Proxy::new(&connection, name, path, name).await?)
     }
 
     pub async fn watch(locked: UnboundedSender<()>) -> Result<()> {

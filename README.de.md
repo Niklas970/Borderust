@@ -8,7 +8,7 @@
   <a href="https://github.com/Niklas970/Borderust/releases/latest"><img src="https://img.shields.io/github/v/release/Niklas970/Borderust?label=Download" alt="Neueste Version"></a>
   <a href="https://github.com/Niklas970/Borderust/actions/workflows/ci.yml"><img src="https://github.com/Niklas970/Borderust/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Niklas970/Borderust" alt="Lizenz MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE)-0078d4" alt="Windows 10 | 11 | Linux (KDE)">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE%20%7C%20GNOME)-0078d4" alt="Windows 10 | 11 | Linux (KDE | GNOME)">
   <img src="https://img.shields.io/badge/status-alpha-e2793f" alt="Alpha">
   <a href="https://github.com/Niklas970/Borderust/stargazers"><img src="https://img.shields.io/github/stars/Niklas970/Borderust?style=flat" alt="Sterne"></a>
   <img src="https://img.shields.io/badge/Rust-stable-dea584?logo=rust&logoColor=white" alt="Rust">
@@ -81,18 +81,18 @@ sh Borderust_*_linux-x86_64-setup.run
 
 Das Setup braucht kein Root, installiert nach `~/.local/bin` und trägt Borderust ins Startmenü ein. `~/.local/bin/borderust-uninstall` entfernt es wieder.
 
-Voraussetzung: Windows 10 oder 11 und Linux mit KDE Plasma ab 6.1 unter Wayland. Beide Rechner brauchen dieselbe Version und dasselbe Netzwerk.
+Voraussetzung: Windows 10 oder 11 und Linux mit KDE Plasma ab 6.1 oder GNOME ab 46 unter Wayland. Beide Rechner brauchen dieselbe Version und dasselbe Netzwerk.
 
 ## Erste Schritte
 
 1. Borderust auf beiden Rechnern starten.
 2. Zeigen beide denselben Code, auf beiden **Ja, gleich** wählen.
 3. Ein Rechner fragt, wo der andere Bildschirm steht. Der andere übernimmt die Gegenseite.
-4. Unter Linux die Abfragen von KDE bestätigen.
+4. Unter Linux die Abfragen des Desktops bestätigen. GNOME fragt zweimal, und beide Male muss der Schalter oben an sein.
 
 Beim nächsten Mal genügt der Start auf beiden Rechnern. **Rechner hinzufügen** koppelt einen weiteren. Schließt du das Fenster, läuft Borderust im Tray weiter. Dort kannst du es auch beenden.
 
-**Notfall-Taste:** Win+Umschalt+Esc unter Windows, Meta+Umschalt+Esc unter KDE.
+**Notfall-Taste:** Win+Umschalt+Esc unter Windows, Meta+Umschalt+Esc unter Linux.
 
 ### Der andere Rechner wird nicht gefunden
 
@@ -108,12 +108,13 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 
 ## Grenzen
 
-- Unter KDE verlässt die eigene Maus den Rechner nur an den Außenrändern, nicht zwischen zwei seiner eigenen Bildschirme. Eine Maus, die von einem anderen Rechner kommt, kann das auch dort.
+- Unter Linux verlässt die eigene Maus den Rechner nur an den Außenrändern, nicht zwischen zwei seiner eigenen Bildschirme. Eine Maus, die von einem anderen Rechner kommt, kann das auch dort.
 - Fenster mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
 - Eine Tastatur am Linux-Rechner geht immer mit der Maus mit oder bleibt dort, weil der Desktop nur beide zusammen hergibt.
 - Ein Linux-Rechner erfährt nichts von Klicks. Folgt die Tastatur dem letzten Klick, holt sie dort schon eine Bewegung auf dem eigenen Touchpad.
-- Andere Linux-Desktops als KDE sind nicht getestet.
+- GNOME zeigt keine Hinweise und keinen Ring, dunkelt seine Bildschirme nicht ab und kennt keine Taste für den Rand. Tastenkürzel brauchen GNOME 48. Das Tray braucht die Erweiterung AppIndicator, die Ubuntu mitbringt. Ohne sie beendet das Schließen des Fensters Borderust.
+- Andere Linux-Desktops wie Hyprland, Sway oder COSMIC gehen noch nicht, weil Programme dort die Bildschirmränder nicht beobachten dürfen.
 - Kopierte Dateien: zusammen bis 16 GB, ohne Umstellung 1 GB. Verknüpfungen in Ordnern bleiben außen vor.
 - Passwörter erkennt Borderust nur, wenn der Passwort-Manager sie markiert. Das tut zum Beispiel KeePassXC, Browser-Erweiterungen meist nicht. Selbst markierter Text wird normal geteilt.
 - Unter Linux sperren Spiele im Vollbild die Maus nicht. Die Wartezeit am Rand hilft.

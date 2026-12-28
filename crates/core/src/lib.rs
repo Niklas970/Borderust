@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod awake;
 pub mod clipboard;
 pub mod config;
+pub mod desktop;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
 pub mod device;

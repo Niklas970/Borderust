@@ -39,6 +39,8 @@ mod system {
 #[cfg(target_os = "linux")]
 mod system {
     use anyhow::Result;
+    use ashpd::zbus::{Connection as Bus, Proxy as BusProxy};
+    use futures_util::StreamExt;
     use tokio::sync::watch;
     use wayland_client::{
         Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
@@ -50,11 +52,39 @@ mod system {
         ext_idle_notifier_v1::ExtIdleNotifierV1,
     };
 
+    use crate::desktop::Desktop;
+
     const PAUSE_MS: u32 = 500;
 
     struct Watcher(watch::Sender<()>);
 
+    /// GNOME tells about the end of a pause only once for every question.
+    async fn ask_gnome(touched: watch::Sender<()>) -> Result<()> {
+        let name = "org.gnome.Mutter.IdleMonitor";
+        let bus = Bus::session().await?;
+        let path = "/org/gnome/Mutter/IdleMonitor/Core";
+        let monitor = BusProxy::new(&bus, name, path, name).await?;
+        let mut fired = monitor.receive_signal("WatchFired").await?;
+        let pause: u32 = monitor.call("AddIdleWatch", &u64::from(PAUSE_MS)).await?;
+        let mut end: Option<u32> = None;
+        while let Some(signal) = fired.next().await {
+            let id: u32 = signal.body().deserialize()?;
+            if id == pause {
+                end = Some(monitor.call("AddUserActiveWatch", &()).await?);
+            } else if end.take_if(|end| *end == id).is_some() {
+                touched.send_replace(());
+            }
+        }
+        Ok(())
+    }
+
     pub fn watch(touched: watch::Sender<()>) -> Result<()> {
+        if Desktop::current() == Desktop::Gnome {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            return runtime.block_on(ask_gnome(touched));
+        }
         let connection = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<Watcher>(&connection)?;
         let handle = queue.handle();

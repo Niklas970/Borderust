@@ -4,6 +4,7 @@ use std::fmt;
 
 use borderust_core::{
     config::{HoldKey, Language, Settings, Shortcut, Typing},
+    desktop::Desktop,
     device,
     keys::Combination,
     lang,
@@ -229,6 +230,7 @@ fn switching(window: &Window) -> Element<'_, Message> {
         key(HoldKey::Shift, tr!("Umschalt", "Shift")),
         key(HoldKey::Meta, system.into()),
     ];
+    let desktop = Desktop::current();
     let mut body = column![
         sliding(
             tr!("Am Rand warten", "Wait at the edge"),
@@ -279,7 +281,9 @@ fn switching(window: &Window) -> Element<'_, Message> {
                 Message::Arrange(plan)
             },
         ),
-        list(
+    ];
+    if desktop.tells_held_keys() {
+        body = body.push(list(
             tr!("Taste für den Rand", "Key for the edge"),
             if cfg!(windows) {
                 tr!(
@@ -295,8 +299,10 @@ fn switching(window: &Window) -> Element<'_, Message> {
             keys,
             &settings.hold_key,
             |key| change(settings, |s| s.hold_key = key),
-        ),
-        shortcut(
+        ));
+    }
+    body = body
+        .push(shortcut(
             window,
             Shortcut::Last,
             tr!("Tastenkürzel", "Keyboard shortcut"),
@@ -305,8 +311,8 @@ fn switching(window: &Window) -> Element<'_, Message> {
                 "Switches back and forth without the edge."
             ),
             settings.switch_key.as_ref(),
-        ),
-        shortcut(
+        ))
+        .push(shortcut(
             window,
             Shortcut::Stay,
             tr!("Maus festhalten", "Keep the mouse"),
@@ -315,8 +321,7 @@ fn switching(window: &Window) -> Element<'_, Message> {
                 "It stays on its computer until you press this again."
             ),
             settings.stay_key.as_ref(),
-        ),
-    ];
+        ));
     if cfg!(windows) {
         body = body.push(switch(
             tr!("Im Vollbild sperren", "Lock in fullscreen"),
@@ -327,6 +332,9 @@ fn switching(window: &Window) -> Element<'_, Message> {
             settings.fullscreen_lock,
             |on| change(settings, |s| s.fullscreen_lock = on),
         ));
+    }
+    if !desktop.has_overlays() {
+        return card(body);
     }
     body = body.push(switch(
         tr!("Hinweis beim Wechsel", "Note when switching"),

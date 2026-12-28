@@ -25,6 +25,7 @@ use crate::{
     awake,
     clipboard::Clipboard,
     config::{Config, Feel, Peer, Settings, Shortcut},
+    desktop::Desktop,
     device::{self, Mouse, Step, Watch},
     dim,
     discovery::Discovery,
@@ -363,7 +364,7 @@ impl Store<'_> {
                 self.notice(tr!("Dateien sind angekommen", "The files have arrived"))
             }
             Event::Shown(at) => {
-                if self.config.borrow().settings.ring {
+                if self.config.borrow().settings.ring && Desktop::current().has_overlays() {
                     ring::show(at);
                 }
             }
