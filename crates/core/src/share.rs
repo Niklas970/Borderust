@@ -526,18 +526,16 @@ impl<W: FnMut(Event)> Share<W> {
         }
     }
 
-    /// Tells the device what to watch. Between two of its own monitors the
-    /// desktop has to let the mouse through while the peer is not there.
+    /// Tells the device what to watch. Where a peer stands that is not there,
+    /// the edge is an ordinary one.
     fn update_watch(&mut self) {
-        let screen = self.engine.screen();
         let mut watch = Watch {
             stay: self.engine.stays(),
             ..Watch::new(&self.config)
         };
-        watch.ways.retain(|way| {
-            way.to.is_some_and(|who| self.engine.is_linked(who))
-                || !screen.is_inner(way.exit.edge, &way.exit.monitor)
-        });
+        let is_there = |who| self.engine.is_linked(who);
+        watch.ways.retain(|way| way.to.is_some_and(is_there));
+        watch.peers.retain(|(who, _)| is_there(*who));
         if watch != self.watch {
             self.watch = watch.clone();
             let _ = self.commands.send(DeviceCommand::Watch(watch));

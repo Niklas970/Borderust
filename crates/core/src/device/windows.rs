@@ -76,17 +76,19 @@ impl Shared {
 
     /// Returns false if the mouse was not captured.
     fn release(&self, at: Option<Point>) -> bool {
-        if !self.captured.swap(false, Ordering::SeqCst) {
+        if !self.captured.load(Ordering::SeqCst) {
             return false;
         }
-        uncover(self.cover.load(Ordering::SeqCst));
         let point = match at {
             Some(point) => pixel(point),
             None => *self.left_at.lock().unwrap_or_else(PoisonError::into_inner),
         };
         // SAFETY: plain function call without pointers.
         unsafe { SetCursorPos(point.x, point.y) };
-        true
+        // Only now, or a movement in between starts where the pointer waited.
+        let released = self.captured.swap(false, Ordering::SeqCst);
+        uncover(self.cover.load(Ordering::SeqCst));
+        released
     }
 }
 
