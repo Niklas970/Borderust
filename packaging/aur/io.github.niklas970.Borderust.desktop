@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Borderust
+Comment=One mouse for Windows and Linux
+Comment[de]=Eine Maus für Windows und Linux
+Exec=borderust
+Icon=io.github.niklas970.Borderust
+Categories=Utility;
+StartupWMClass=io.github.niklas970.Borderust

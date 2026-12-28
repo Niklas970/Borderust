@@ -104,3 +104,14 @@ jobs:
             --notes-file "$GITHUB_WORKSPACE/.github/release-notes.md" \
             --target "$GITHUB_SHA" \
             --latest
+
+  # Last, and after the release itself: if this fails, the release still stands
+  # and "Packages" can be started again by hand.
+  packages:
+    needs: [version, release]
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

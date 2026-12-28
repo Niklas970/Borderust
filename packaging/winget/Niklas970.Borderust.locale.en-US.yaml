@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+PackageIdentifier: Niklas970.Borderust
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: Niklas970
+PublisherUrl: https://github.com/Niklas970
+PublisherSupportUrl: https://github.com/Niklas970/Borderust/issues
+PackageName: Borderust
+PackageUrl: https://niklas970.github.io/Borderust/
+License: MIT
+LicenseUrl: https://github.com/Niklas970/Borderust/blob/v@VERSION@/LICENSE
+ShortDescription: One mouse and keyboard for Windows and Linux
+Description: |-
+  Move the mouse over the edge of the screen and it controls the other computer. The keyboard and the clipboard come along. Both computers find each other in the network and are paired with a six-digit code. The connection is encrypted and needs no account.
+Moniker: borderust
+Tags:
+  - clipboard
+  - keyboard
+  - kvm
+  - mouse
+  - software-kvm
+ReleaseNotesUrl: https://github.com/Niklas970/Borderust/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

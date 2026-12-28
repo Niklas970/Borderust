@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.12.0.schema.json
+PackageIdentifier: Niklas970.Borderust
+PackageVersion: @VERSION@
+PackageLocale: de-DE
+ShortDescription: Eine Maus und Tastatur für Windows und Linux
+Description: |-
+  Schieb die Maus über den Rand des Bildschirms, und sie steuert den anderen Rechner. Tastatur und Zwischenablage kommen mit. Beide Rechner finden sich im Netzwerk und werden mit einem sechsstelligen Code gekoppelt. Die Verbindung ist verschlüsselt und braucht kein Konto.
+ManifestType: locale
+ManifestVersion: 1.12.0

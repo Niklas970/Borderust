@@ -77,8 +77,19 @@ impl Next {
     }
 }
 
+/// Whether a package manager installed this program and also updates it. Then
+/// the file belongs to root. A test version would never come that way.
+pub fn is_packaged() -> bool {
+    cfg!(unix) && std::env::current_exe().is_ok_and(|program| belongs_to_a_package(&program))
+}
+
+fn belongs_to_a_package(program: &Path) -> bool {
+    program.starts_with("/usr") && !program.starts_with("/usr/local")
+}
+
 /// The newest version, if it is newer than `current`.
 pub fn check(current: &str, test_versions: bool) -> Result<Option<Update>> {
+    let test_versions = test_versions && !is_packaged();
     let release = fetch(&[RELEASE]).and_then(|json| from_release(&json));
     let newest = if test_versions {
         let test = newest_test();
@@ -300,6 +311,14 @@ mod tests {
         let sorted = ["0.0.1", "0.0.1.9", "0.0.1.10", "0.0.2", "0.1.0", "v1.0.0"];
         assert!(sorted.is_sorted_by_key(|v| parts(v)));
         assert!(parts("0.1.0") == parts("v0.1.0"));
+    }
+
+    #[test]
+    fn only_system_folders_belong_to_a_package() {
+        let packaged = |p| belongs_to_a_package(Path::new(p));
+        assert!(packaged("/usr/bin/borderust"));
+        assert!(!packaged("/usr/local/bin/borderust"));
+        assert!(!packaged("/home/anna/.local/bin/borderust"));
     }
 
     #[test]
