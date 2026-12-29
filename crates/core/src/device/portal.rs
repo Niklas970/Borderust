@@ -39,7 +39,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{Action, CaptureEvent, DeviceCommand, Mouse, Step, Watch};
+use super::{Action, CaptureEvent, DeviceCommand, Keyboard, Mouse, Step, Watch};
 use crate::{
     config::HoldKey,
     desktop_entry,
@@ -190,6 +190,7 @@ async fn run(
                 _ if capture.active.is_some() => {}
                 Action::Switch(who) => call(capture, control, who)?,
                 Action::Stay => events.send(CaptureEvent::Stay)?,
+                Action::Type => events.send(CaptureEvent::Type)?,
             },
             Some(signal) = deactivated.next() => {
                 // Our own release also ends up here, but cleared `active`.
@@ -327,6 +328,7 @@ impl Shortcuts {
             Action::Switch(None) => format!("switch {}", keys.trigger()),
             Action::Switch(Some(who)) => format!("{who} {}", keys.trigger()),
             Action::Stay => format!("stay {}", keys.trigger()),
+            Action::Type => format!("type {}", keys.trigger()),
         };
         let shortcuts: Vec<_> = wanted
             .iter()
@@ -341,6 +343,7 @@ impl Shortcuts {
                         tr!("Maus zu {name}", "Mouse to {name}")
                     }
                     Action::Stay => tr!("Maus festhalten", "Keep the mouse here"),
+                    Action::Type => tr!("Tastatur wechseln", "Switch the keyboard"),
                 };
                 let trigger = keys.trigger();
                 NewShortcut::new(name(keys, *action), description).preferred_trigger(&*trigger)
@@ -644,8 +647,9 @@ impl Capture {
                         Some(CaptureEvent::Stopped)
                     }
                     Some(Action::Stay) => Some(CaptureEvent::Stay),
+                    Some(Action::Type) => Some(CaptureEvent::Type),
                     None => {
-                        let keyboard = self.watch.keyboard;
+                        let keyboard = self.watch.keyboard != Keyboard::Here;
                         keyboard.then_some(CaptureEvent::Key { key, pressed })
                     }
                 }

@@ -263,6 +263,7 @@ mod tests {
             overview: Some(Overview {
                 monitors: vec![],
                 place: Place::Home,
+                typing: None,
                 computers: vec![computer(state)],
                 stay: false,
             }),

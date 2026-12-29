@@ -74,12 +74,24 @@ pub struct Computer {
 pub struct Overview {
     pub monitors: Vec<Rect>,
     pub place: Place,
+    /// The peer on which the own keyboard types.
+    pub typing: Option<Fingerprint>,
     pub computers: Vec<Computer>,
     /// The mouse does not leave the computer on which it is.
     pub stay: bool,
 }
 
 impl Overview {
+    /// Where the own keyboard types, unless that is where the mouse is.
+    pub fn typing_elsewhere(&self) -> Option<Option<&Computer>> {
+        let mouse = match self.place {
+            Place::Away(who) => Some(who),
+            _ => None,
+        };
+        let find = |who| self.computers.iter().find(|c| c.fingerprint == who);
+        (self.typing != mouse).then(|| self.typing.and_then(find))
+    }
+
     fn name(&self, who: Fingerprint) -> &str {
         let computer = self.computers.iter().find(|c| c.fingerprint == who);
         computer.map_or("?", |c| &c.name)
@@ -95,7 +107,13 @@ impl Overview {
             });
         }
         if self.place == last.place {
-            return None;
+            return (self.typing != last.typing).then(|| match self.typing {
+                Some(who) => {
+                    let name = self.name(who);
+                    tr!("Tastatur auf {name}", "Keyboard on {name}")
+                }
+                None => tr!("Tastatur wieder hier", "Keyboard is back"),
+            });
         }
         Some(match (self.place, last.place) {
             (Place::Away(who), _) => {
@@ -150,7 +168,7 @@ pub struct Transfer {
 #[derive(Debug)]
 pub enum Order {
     /// The settings have changed.
-    Configure(Config),
+    Configure(Box<Config>),
     /// Asks all peers to update.
     UpdateOthers,
     /// Ends the transfers from and to this peer.
@@ -447,7 +465,7 @@ pub async fn run(
                 }
             },
             Some(order) = orders.recv() => match order {
-                Order::Configure(config) => share.configure(config).await,
+                Order::Configure(config) => share.configure(*config).await,
                 Order::CancelTransfer(who) => share.cancel_transfer(who),
                 Order::SendFiles(who, paths) => share.send_files(who, paths),
                 Order::UpdateOthers => share.send_all(&Message::Update).await,
@@ -478,10 +496,8 @@ impl<W: FnMut(Event)> Share<W> {
         self.links.iter_mut().find(|link| link.who == who)
     }
 
-    async fn handle(&mut self, input: Input) {
-        let before = self.engine.place();
-        let stayed = self.engine.stays();
-        for output in self.engine.handle(input) {
+    async fn carry_out(&mut self, before: Place, outputs: Vec<Output>) {
+        for output in outputs {
             // Failures need no handling here: a dead link reports itself
             // through the inbox, a dead mouse through its event channel.
             match output {
@@ -508,7 +524,15 @@ impl<W: FnMut(Event)> Share<W> {
                 }
             }
         }
-        if stayed != self.engine.stays() {
+    }
+
+    async fn handle(&mut self, input: Input) {
+        let before = self.engine.place();
+        let typed = self.engine.types_on();
+        let watched = (self.engine.stays(), self.engine.keyboard());
+        let outputs = self.engine.handle(input);
+        self.carry_out(before, outputs).await;
+        if watched != (self.engine.stays(), self.engine.keyboard()) {
             self.update_watch();
         }
         // Whoever moves on wants to paste over there what was copied here.
@@ -524,6 +548,14 @@ impl<W: FnMut(Event)> Share<W> {
             }
             _ => {}
         }
+        // The same goes for the keyboard on its own.
+        let types = self.engine.types_on();
+        if let Some(who) = types
+            && types != typed
+            && after != Place::Away(who)
+        {
+            self.send_clipboard(who);
+        }
     }
 
     /// Tells the device what to watch. Where a peer stands that is not there,
@@ -531,6 +563,7 @@ impl<W: FnMut(Event)> Share<W> {
     fn update_watch(&mut self) {
         let mut watch = Watch {
             stay: self.engine.stays(),
+            keyboard: self.engine.keyboard(),
             ..Watch::new(&self.config)
         };
         let is_there = |who| self.engine.is_linked(who);
@@ -722,7 +755,12 @@ impl<W: FnMut(Event)> Share<W> {
                 if let Message::Key { pressed, .. } = message {
                     journal::count_key(Station::Received, pressed);
                 }
+                let left = message == Message::Typing { on: false };
                 self.handle(Input::Message(who, message)).await;
+                // What was copied with this keyboard goes along with it.
+                if left && self.engine.place() == Place::Home {
+                    self.send_clipboard(who);
+                }
             }
         }
     }
@@ -866,6 +904,8 @@ impl<W: FnMut(Event)> Share<W> {
             }
         }
         self.config = config;
+        let outputs = self.engine.set_typing(self.config.settings.typing);
+        self.carry_out(self.engine.place(), outputs).await;
         self.tell_desk().await;
         self.update_watch();
     }
@@ -901,6 +941,7 @@ impl<W: FnMut(Event)> Share<W> {
         let overview = Overview {
             monitors: self.engine.screen().monitors().to_vec(),
             place: self.engine.place(),
+            typing: self.engine.types_on(),
             computers: computers.collect(),
             stay: self.engine.stays(),
         };

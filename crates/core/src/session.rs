@@ -58,7 +58,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     /// Comes first and after every change.
-    Config(Config),
+    Config(Box<Config>),
     /// Looking for a computer to pair with.
     Searching,
     /// The user has to compare the codes.
@@ -99,7 +99,7 @@ pub enum Command {
     Pause,
     SameCode(bool),
     Edge(Edge),
-    Settings(Settings),
+    Settings(Box<Settings>),
     /// The user has moved screens on the desk.
     Arrange(Plan),
     /// Moves all screens of a peer to one side.
@@ -185,7 +185,7 @@ async fn run(
             return;
         }
     }
-    store.report(Status::Config(store.config()));
+    store.report(Status::Config(store.config().into()));
     while job != Command::Quit {
         let (answers_in, answers) = unbounded_channel();
         let stop = Notify::new();
@@ -206,7 +206,7 @@ async fn run(
                     }
                     Some(Command::Settings(settings)) => {
                         lang::set(settings.language);
-                        store.change(|config| config.settings = settings);
+                        store.change(|config| config.settings = *settings);
                     }
                     Some(Command::Arrange(plan)) => {
                         store.change(|config| config.arrange(plan));
@@ -295,8 +295,8 @@ impl Store<'_> {
         if let Err(error) = config.save(self.dir) {
             journal::note(format!("{error:#}"));
         }
-        self.report(Status::Config(config.clone()));
-        self.order(Order::Configure(config));
+        self.report(Status::Config(config.clone().into()));
+        self.order(Order::Configure(config.into()));
     }
 
     fn notice(&self, text: String) {

@@ -37,7 +37,7 @@ use windows_sys::{
     w,
 };
 
-use super::{Action, CaptureEvent, DeviceCommand, Mouse, Watch};
+use super::{Action, CaptureEvent, DeviceCommand, Keyboard, Mouse, Watch};
 use crate::{
     identity::Fingerprint,
     journal::{self, Station},
@@ -72,6 +72,26 @@ impl Shared {
     fn watch(&self) -> Watch {
         let watch = self.watch.read();
         watch.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether the keys belong to a peer.
+    fn hides_keys(&self, keyboard: Keyboard) -> bool {
+        match keyboard {
+            Keyboard::WithMouse => self.captured.load(Ordering::SeqCst),
+            Keyboard::Here => false,
+            Keyboard::Away => true,
+        }
+    }
+
+    /// Does not wait for anyone. Returns false if the keyboard was here.
+    fn type_here(&self) -> bool {
+        let watch = self.watch.write();
+        let mut watch = watch.unwrap_or_else(PoisonError::into_inner);
+        let was_away = watch.keyboard == Keyboard::Away;
+        if was_away {
+            watch.keyboard = Keyboard::Here;
+        }
+        was_away
     }
 
     /// Returns false if the mouse was not captured.
@@ -317,8 +337,8 @@ fn forget_lost_keys() {
     let Some(hook) = hook() else {
         return;
     };
-    // While captured, Windows does not know what is down.
-    if hook.shared.captured.load(Ordering::SeqCst) {
+    // While they go elsewhere, Windows does not know what is down.
+    if hook.shared.hides_keys(hook.shared.watch().keyboard) {
         return;
     }
     let is_down = |key: &Key| {
@@ -386,9 +406,8 @@ fn is_fullscreen() -> bool {
 impl Hook {
     /// Returns true if Windows must not see the event.
     fn key(&self, info: &KBDLLHOOKSTRUCT) -> bool {
-        let captured = self.shared.captured.load(Ordering::SeqCst);
         let watch = self.shared.watch();
-        let hidden = captured && watch.keyboard;
+        let hidden = self.shared.hides_keys(watch.keyboard);
         if info.scanCode == ALT_GR_CTRL {
             return hidden;
         }
@@ -404,15 +423,24 @@ impl Hook {
         let pressed = info.flags & LLKHF_UP == 0;
         let is_new = self.held.borrow_mut().update(key, pressed);
         if pressed && is_new {
-            if self.held.borrow().is_emergency(key) && self.shared.release(None) {
-                let _ = self.events.send(CaptureEvent::Stopped);
-                return true;
+            if self.held.borrow().is_emergency(key) {
+                let (typed, moved) = (self.shared.type_here(), self.shared.release(None));
+                if moved {
+                    let _ = self.events.send(CaptureEvent::Stopped);
+                }
+                if typed || moved {
+                    let _ = self.events.send(CaptureEvent::TypeHere);
+                    return true;
+                }
             }
             let shortcut = watch.shortcut(&self.held.borrow(), key);
             match shortcut {
                 Some(Action::Switch(who)) => self.switch(&watch, who),
                 Some(Action::Stay) => {
                     let _ = self.events.send(CaptureEvent::Stay);
+                }
+                Some(Action::Type) => {
+                    let _ = self.events.send(CaptureEvent::Type);
                 }
                 None => {}
             }
@@ -460,6 +488,8 @@ impl Hook {
         if let Some((button, pressed)) = button_event(kind, detail) {
             if captured {
                 let _ = self.events.send(CaptureEvent::Button { button, pressed });
+            } else if pressed && self.shared.watch().keyboard == Keyboard::Away {
+                let _ = self.events.send(CaptureEvent::Clicked);
             }
             let bit = 1 << button as u8;
             let others = self.pressed.get() & !bit;

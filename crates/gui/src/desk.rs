@@ -617,6 +617,7 @@ mod tests {
         Overview {
             monitors: vec![monitor(0, 1920, 1080), monitor(1920, 1920, 1080)],
             place: Place::Home,
+            typing: None,
             stay: false,
             computers: vec![Computer {
                 fingerprint: who,

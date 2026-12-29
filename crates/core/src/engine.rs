@@ -2,8 +2,8 @@
 //! output, so every handover can be tested without real devices.
 
 use crate::{
-    config::Feel,
-    device::{CaptureEvent, DeviceCommand},
+    config::{Feel, Typing},
+    device::{self, CaptureEvent, DeviceCommand, Keyboard},
     identity::Fingerprint,
     plan::Way,
     protocol::{Button, Key, Message, Motion},
@@ -48,7 +48,6 @@ enum State {
         turn: u32,
         pointer: Point,
         buttons: Vec<Button>,
-        keys: Vec<Key>,
         /// The edge is a wall.
         stay: bool,
     },
@@ -65,6 +64,20 @@ pub struct Engine {
     state: State,
     /// The own mouse stays where it is.
     stay: bool,
+    typing: Typing,
+    /// The shortcut sends the keyboard here or to a peer, whatever `typing`
+    /// says.
+    diverted: Option<Option<Fingerprint>>,
+    /// Where the mouse clicked last.
+    clicked: Option<Fingerprint>,
+    /// The peer that the keyboard or the mouse visited last.
+    known: Option<Fingerprint>,
+    /// Who was told that the keyboard is there.
+    typed: Option<Fingerprint>,
+    /// Who types here, and what they hold down.
+    typists: Vec<(Fingerprint, Vec<Key>)>,
+    /// The keyboard can go elsewhere than the mouse.
+    pub splits: bool,
     /// Of the own mouse on the peers. The usual one for those not listed.
     pub feels: Vec<(Fingerprint, Feel)>,
 }
@@ -79,6 +92,13 @@ impl Engine {
             last_turn: 0,
             state: State::Local,
             stay: false,
+            typing: Typing::Mouse,
+            diverted: None,
+            clicked: None,
+            known: None,
+            typed: None,
+            typists: vec![],
+            splits: device::SPLITS,
             feels: vec![],
         }
     }
@@ -119,7 +139,91 @@ impl Engine {
         self.linked.contains(&peer)
     }
 
+    /// What the user wants, as far as the desktop allows it.
+    fn typing(&self) -> Typing {
+        match self.typing {
+            Typing::Click | Typing::On(_) if !self.splits => Typing::Mouse,
+            typing => typing,
+        }
+    }
+
+    /// Returns what the peers have to hear about it.
+    pub fn set_typing(&mut self, typing: Typing) -> Vec<Output> {
+        if self.typing != typing {
+            self.typing = typing;
+            self.diverted = None;
+        }
+        self.tell_typists()
+    }
+
+    /// The peer on which the own keyboard types.
+    pub fn types_on(&self) -> Option<Fingerprint> {
+        let target = match (self.diverted, self.typing()) {
+            (Some(target), _) => target,
+            (None, Typing::Mouse) => self.visited(),
+            (None, Typing::Click) => self.clicked,
+            (None, Typing::Here) => None,
+            (None, Typing::On(who)) => Some(who),
+        };
+        target.filter(|who| self.is_linked(*who))
+    }
+
+    /// What the device does with the keys.
+    pub fn keyboard(&self) -> Keyboard {
+        if self.diverted.is_none() && self.typing() == Typing::Mouse {
+            Keyboard::WithMouse
+        } else if self.types_on().is_some() {
+            Keyboard::Away
+        } else {
+            Keyboard::Here
+        }
+    }
+
+    /// The peer with the own mouse.
+    fn visited(&self) -> Option<Fingerprint> {
+        match self.state {
+            State::Visiting { peer, .. } => Some(peer),
+            _ => None,
+        }
+    }
+
+    /// Sends the keyboard to the other computer, or lets it go back.
+    fn divert(&mut self) {
+        if !self.splits {
+            return;
+        }
+        self.diverted = match (self.diverted, self.types_on()) {
+            (Some(_), _) => None,
+            (None, Some(_)) => Some(None),
+            (None, None) => {
+                let known = self.visited().or(self.known);
+                let known = known.filter(|who| self.is_linked(*who));
+                known.or(self.linked.first().copied()).map(Some)
+            }
+        };
+    }
+
+    fn tell_typists(&mut self) -> Vec<Output> {
+        let now = self.types_on();
+        let before = std::mem::replace(&mut self.typed, now);
+        if before == now {
+            return vec![];
+        }
+        let left = before.filter(|who| self.is_linked(*who));
+        let left = left.map(|who| Output::Send(who, Message::Typing { on: false }));
+        let there = now.map(|who| Output::Send(who, Message::Typing { on: true }));
+        self.known = self.visited().or(now).or(self.known);
+        left.into_iter().chain(there).collect()
+    }
+
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
+        let mut outputs = self.follow(input);
+        self.known = self.visited().or(self.known);
+        outputs.extend(self.tell_typists());
+        outputs
+    }
+
+    fn follow(&mut self, input: Input) -> Vec<Output> {
         match input {
             Input::Capture(event) => self.captured(event),
             Input::Message(from, message) => self.received(from, message),
@@ -131,10 +235,15 @@ impl Engine {
             Input::LinkLost(peer) => {
                 self.linked.retain(|e| *e != peer);
                 self.exits.retain(|(e, _)| *e != peer);
-                match self.place() {
+                self.diverted.take_if(|to| *to == Some(peer));
+                self.clicked.take_if(|who| *who == peer);
+                self.typed.take_if(|who| *who == peer);
+                let mut outputs = match self.place() {
                     Place::Away(e) | Place::Visited(e) if e == peer => self.go_local(),
                     _ => vec![],
-                }
+                };
+                outputs.extend(self.let_go(peer));
+                outputs
             }
         }
     }
@@ -162,22 +271,47 @@ impl Engine {
                 _ => vec![],
             };
         }
+        match event {
+            CaptureEvent::Type => {
+                self.divert();
+                return vec![];
+            }
+            CaptureEvent::Clicked => {
+                self.clicked(None);
+                return vec![];
+            }
+            CaptureEvent::TypeHere => {
+                self.clicked = None;
+                self.diverted = match self.typing() {
+                    Typing::On(_) => Some(None),
+                    _ => None,
+                };
+                return vec![];
+            }
+            CaptureEvent::Key { key, pressed } => {
+                // Without a target, it is a leftover.
+                let send = |who| {
+                    let key = self.feel(who).swap.apply(key);
+                    Output::Send(who, Message::Key { key, pressed })
+                };
+                return self.types_on().map(send).into_iter().collect();
+            }
+            _ => {}
+        }
         let State::Visiting { peer, turn } = self.state else {
             // Leftovers from a visit that just ended.
             return vec![];
         };
-        let feel = self.feels.iter().find(|(who, _)| *who == peer);
-        let feel = feel.map(|(_, feel)| *feel).unwrap_or_default();
+        if let CaptureEvent::Button { pressed: true, .. } = event {
+            self.clicked(Some(peer));
+        }
+        let feel = self.feel(peer);
         let message = match event {
             CaptureEvent::Motion { dx, dy } => {
                 let (dx, dy) = (dx * feel.speed, dy * feel.speed);
                 return vec![Output::SendMotion(peer, Motion { turn, dx, dy })];
             }
             CaptureEvent::Button { button, pressed } => Message::Button { button, pressed },
-            CaptureEvent::Key { key, pressed } => Message::Key {
-                key: feel.swap.apply(key),
-                pressed,
-            },
             CaptureEvent::Scroll { x, y } if feel.invert_scroll => Message::Scroll {
                 x: x.saturating_neg(),
                 y: y.saturating_neg(),
@@ -187,11 +321,22 @@ impl Engine {
                 self.state = State::Local;
                 Message::Leave { turn }
             }
-            CaptureEvent::Crossed { .. } | CaptureEvent::ScreenChanged(_) | CaptureEvent::Stay => {
-                return vec![];
-            }
+            // Done above.
+            _ => return vec![],
         };
         vec![Output::Send(peer, message)]
+    }
+
+    fn feel(&self, who: Fingerprint) -> Feel {
+        let feel = self.feels.iter().find(|(peer, _)| *peer == who);
+        feel.map(|(_, feel)| *feel).unwrap_or_default()
+    }
+
+    fn clicked(&mut self, on: Option<Fingerprint>) {
+        self.clicked = on;
+        if self.typing() == Typing::Click {
+            self.diverted = None;
+        }
     }
 
     fn received(&mut self, from: Fingerprint, message: Message) -> Vec<Output> {
@@ -222,15 +367,19 @@ impl Engine {
                 }
                 _ => vec![],
             },
-            Message::Key { key, pressed } => match &mut self.state {
-                State::Visited { peer, keys, .. } if *peer == from => {
-                    if !hold(keys, key, pressed) {
-                        return vec![];
-                    }
-                    vec![Output::Device(DeviceCommand::Key { key, pressed })]
+            Message::Key { key, pressed } => {
+                let typist = self.typists.iter_mut().find(|(who, _)| *who == from);
+                let changes = typist.is_some_and(|(_, keys)| hold(keys, key, pressed));
+                let key = DeviceCommand::Key { key, pressed };
+                changes.then_some(Output::Device(key)).into_iter().collect()
+            }
+            Message::Typing { on } => {
+                let released = self.let_go(from);
+                if on {
+                    self.typists.push((from, vec![]));
                 }
-                _ => vec![],
-            },
+                released
+            }
             Message::Stay { on } => {
                 if let State::Visited { peer, stay, .. } = &mut self.state
                     && *peer == from
@@ -306,7 +455,6 @@ impl Engine {
             turn,
             pointer,
             buttons: vec![],
-            keys: vec![],
             stay: false,
         };
         outputs.push(Output::Device(DeviceCommand::MoveTo(pointer)));
@@ -371,9 +519,9 @@ impl Engine {
     }
 
     /// Gives the mouse back to its own computer without telling the peer, and
-    /// lets go of everything the peer held down here.
+    /// lets go of the buttons the peer held down here.
     fn go_local(&mut self) -> Vec<Output> {
-        let State::Visited { buttons, keys, .. } = (match self.state {
+        let State::Visited { buttons, .. } = (match self.state {
             State::Local => return vec![],
             State::Visiting { .. } => {
                 self.state = State::Local;
@@ -387,12 +535,18 @@ impl Engine {
         let buttons = buttons
             .into_iter()
             .map(|button| DeviceCommand::Button { button, pressed });
+        buttons.map(Output::Device).collect()
+    }
+
+    /// The keyboard of this peer is no longer here, nor what it held down.
+    fn let_go(&mut self, who: Fingerprint) -> Vec<Output> {
+        let at = self.typists.iter().position(|(typist, _)| *typist == who);
+        let keys = at.map_or(vec![], |at| self.typists.swap_remove(at).1);
+        let pressed = false;
         // Last pressed, first released, as fingers do with Ctrl+C.
-        let keys = keys
-            .into_iter()
-            .rev()
-            .map(|key| DeviceCommand::Key { key, pressed });
-        buttons.chain(keys).map(Output::Device).collect()
+        let keys = keys.into_iter().rev();
+        let keys = keys.map(|key| DeviceCommand::Key { key, pressed });
+        keys.map(Output::Device).collect()
     }
 }
 
@@ -478,11 +632,19 @@ mod tests {
         engine.handle(Input::Message(from, Message::Enter { turn, at }))
     }
 
+    fn types(on: bool) -> Input {
+        Input::Message(LEFT, Message::Typing { on })
+    }
+
     fn key_up(code: u16) -> Output {
         Output::Device(DeviceCommand::Key {
             key: Key(code),
             pressed: false,
         })
+    }
+
+    fn typing(to: Fingerprint, on: bool) -> Output {
+        Output::Send(to, Message::Typing { on })
     }
 
     /// Delivers what one engine sends to the other, which knows the sender as
@@ -515,7 +677,7 @@ mod tests {
         let back = deliver(a.handle(push(-200.0)), &mut b, LEFT);
         let home = deliver(back, &mut a, RIGHT);
         let point = Point { x: 997.0, y: 249.5 };
-        assert_eq!(home, [release(Some(point))]);
+        assert_eq!(home, [release(Some(point)), typing(RIGHT, false)]);
         assert_eq!((a.place(), b.place()), (Place::Home, Place::Home));
     }
 
@@ -559,16 +721,27 @@ mod tests {
         let at = MIDDLE;
         assert_eq!(
             a.handle(leave(RIGHT, 1, right)),
-            [Output::Send(behind, Message::Enter { turn: 2, at })]
+            [
+                Output::Send(behind, Message::Enter { turn: 2, at }),
+                typing(RIGHT, false),
+                typing(behind, true),
+            ]
         );
         assert_eq!(a.place(), Place::Away(behind));
         // And all the way back.
         let at = Point { x: 997.0, y: 249.5 };
         assert_eq!(
             a.handle(leave(behind, 2, left)),
-            [Output::Send(RIGHT, Message::Enter { turn: 3, at })]
+            [
+                Output::Send(RIGHT, Message::Enter { turn: 3, at }),
+                typing(behind, false),
+                typing(RIGHT, true),
+            ]
         );
-        assert_eq!(a.handle(leave(RIGHT, 3, left)), [release(Some(at))]);
+        assert_eq!(
+            a.handle(leave(RIGHT, 3, left)),
+            [release(Some(at)), typing(RIGHT, false)]
+        );
         assert_eq!(a.place(), Place::Home);
     }
 
@@ -648,6 +821,7 @@ mod tests {
     fn a_lost_link_releases_everything_held() {
         let mut b = engine(&[LEFT]);
         enter(&mut b, LEFT, 1);
+        b.handle(types(true));
         for input in [button(true), key(29, true), key(46, true)] {
             assert_eq!(b.handle(input).len(), 1);
         }
@@ -662,14 +836,13 @@ mod tests {
     #[test]
     fn a_held_key_does_not_stay_behind() {
         let mut b = engine(&[LEFT]);
-        enter(&mut b, LEFT, 1);
+        b.handle(types(true));
         // Released here, although it was pressed before the visit.
         assert!(b.handle(key(42, false)).is_empty());
         b.handle(key(42, true));
         assert!(b.handle(key(42, true)).is_empty());
-        let left = b.handle(motion(1, -50.0));
-        assert_eq!(left[0], key_up(42));
-        assert!(matches!(left[1], Output::Send(_, Message::Return { .. })));
+        assert_eq!(b.handle(types(false)), [key_up(42)]);
+        assert!(b.handle(key(42, true)).is_empty());
     }
 
     #[test]
@@ -715,7 +888,7 @@ mod tests {
         a.handle(cross(RIGHT));
         let stopped = a.handle(Input::Capture(CaptureEvent::Stopped));
         let leave = Message::Leave { turn: 1 };
-        assert_eq!(stopped, [Output::Send(RIGHT, leave)]);
+        assert_eq!(stopped, [Output::Send(RIGHT, leave), typing(RIGHT, false)]);
         assert_eq!(a.place(), Place::Home);
     }
 
@@ -739,6 +912,100 @@ mod tests {
             assert_eq!(enter(&mut engine, TOP, 9), std::slice::from_ref(&refused));
             assert_eq!(engine.place(), place);
         }
+    }
+
+    fn strike(engine: &mut Engine) -> Option<Fingerprint> {
+        let (key, pressed) = (Key(30), true);
+        let sent = engine.handle(Input::Capture(CaptureEvent::Key { key, pressed }));
+        match sent[..] {
+            [Output::Send(to, Message::Key { .. })] => Some(to),
+            _ => None,
+        }
+    }
+
+    fn click(engine: &mut Engine, over_there: bool) {
+        let (button, pressed) = (Button::Left, true);
+        engine.handle(Input::Capture(if over_there {
+            CaptureEvent::Button { button, pressed }
+        } else {
+            CaptureEvent::Clicked
+        }));
+    }
+
+    #[test]
+    fn the_keyboard_stays_where_the_mouse_clicked() {
+        let mut a = engine(&[RIGHT, TOP]);
+        a.splits = true;
+        a.set_typing(Typing::Click);
+        a.handle(cross(RIGHT));
+        assert_eq!((strike(&mut a), a.keyboard()), (None, Keyboard::Here));
+        click(&mut a, true);
+        assert_eq!(strike(&mut a), Some(RIGHT));
+        a.handle(Input::Capture(CaptureEvent::Stopped));
+        assert_eq!(a.place(), Place::Home);
+        assert_eq!(
+            (strike(&mut a), a.keyboard()),
+            (Some(RIGHT), Keyboard::Away)
+        );
+        // Also while the mouse passes by somewhere else.
+        a.handle(cross(TOP));
+        assert_eq!(strike(&mut a), Some(RIGHT));
+        a.handle(Input::Capture(CaptureEvent::Stopped));
+        click(&mut a, false);
+        assert_eq!((strike(&mut a), a.keyboard()), (None, Keyboard::Here));
+    }
+
+    #[test]
+    fn the_shortcut_sends_the_keyboard_there_and_back() {
+        let mut a = engine(&[RIGHT, TOP]);
+        a.splits = true;
+        let press = |a: &mut Engine| a.handle(Input::Capture(CaptureEvent::Type));
+        assert_eq!(press(&mut a), [typing(RIGHT, true)]);
+        assert_eq!((strike(&mut a), a.place()), (Some(RIGHT), Place::Home));
+        assert_eq!(press(&mut a), [typing(RIGHT, false)]);
+        assert_eq!(a.keyboard(), Keyboard::WithMouse);
+        // With the mouse over there it comes home alone.
+        a.handle(cross(TOP));
+        assert_eq!(press(&mut a), [typing(TOP, false)]);
+        assert_eq!((strike(&mut a), a.keyboard()), (None, Keyboard::Here));
+        press(&mut a);
+        a.handle(Input::Capture(CaptureEvent::Stopped));
+        // To the one visited last.
+        assert_eq!(press(&mut a), [typing(TOP, true)]);
+    }
+
+    #[test]
+    fn a_fixed_keyboard_waits_for_its_computer() {
+        let mut a = engine(&[TOP]);
+        a.splits = true;
+        assert!(a.set_typing(Typing::On(RIGHT)).is_empty());
+        assert_eq!(a.keyboard(), Keyboard::Here);
+        assert_eq!(a.handle(Input::LinkUp(RIGHT)), [typing(RIGHT, true)]);
+        a.handle(cross(TOP));
+        assert_eq!(
+            (strike(&mut a), a.keyboard()),
+            (Some(RIGHT), Keyboard::Away)
+        );
+        a.handle(Input::LinkLost(RIGHT));
+        assert_eq!((strike(&mut a), a.keyboard()), (None, Keyboard::Here));
+        // The emergency key keeps it here until the shortcut.
+        a.handle(Input::LinkUp(RIGHT));
+        let here = a.handle(Input::Capture(CaptureEvent::TypeHere));
+        assert_eq!(here, [typing(RIGHT, false)]);
+        assert_eq!(a.keyboard(), Keyboard::Here);
+        a.handle(Input::Capture(CaptureEvent::Type));
+        assert_eq!(strike(&mut a), Some(RIGHT));
+    }
+
+    #[test]
+    fn a_desktop_that_cannot_split_keeps_both_together() {
+        let mut a = engine(&[RIGHT]);
+        a.splits = false;
+        a.set_typing(Typing::On(RIGHT));
+        a.handle(Input::Capture(CaptureEvent::Type));
+        assert_eq!((a.types_on(), a.keyboard()), (None, Keyboard::WithMouse));
+        a.handle(cross(RIGHT));
+        assert_eq!(strike(&mut a), Some(RIGHT));
     }
 
     #[test]

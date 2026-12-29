@@ -30,6 +30,21 @@ pub enum Step {
     Control,
 }
 
+/// Whether the keyboard can type on another computer than the one with the
+/// mouse. Linux desktops only hand out both together.
+pub const SPLITS: bool = cfg!(windows);
+
+/// Where the keyboard goes, seen from the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keyboard {
+    /// Along with the mouse.
+    WithMouse,
+    /// This computer gets every key, even while the mouse is away.
+    Here,
+    /// A peer gets every key, even while the mouse is here.
+    Away,
+}
+
 /// When and how the mouse may leave this computer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Watch {
@@ -38,8 +53,7 @@ pub struct Watch {
     /// Where a shortcut puts the pointer on each peer.
     pub peers: Vec<(Fingerprint, Point)>,
     pub names: Vec<(Fingerprint, String)>,
-    /// The keyboard goes along.
-    pub keyboard: bool,
+    pub keyboard: Keyboard,
     /// How long the mouse has to push against the edge.
     pub delay: Duration,
     /// Distance to the corners, in pixels, in which nothing happens.
@@ -60,6 +74,8 @@ pub enum Action {
     Switch(Option<Fingerprint>),
     /// Keeps the mouse where it is, or lets it go again.
     Stay,
+    /// Sends the keyboard to another computer than the mouse, or back again.
+    Type,
 }
 
 impl Watch {
@@ -68,6 +84,8 @@ impl Watch {
         let last = settings.switch_key.clone();
         let last = last.map(|keys| (keys, Action::Switch(None)));
         let stay = settings.stay_key.clone().map(|keys| (keys, Action::Stay));
+        let typing = settings.typing_key.clone().filter(|_| SPLITS);
+        let typing = typing.map(|keys| (keys, Action::Type));
         let peers = config.peers.iter();
         let peers =
             peers.filter_map(|p| Some((p.shortcut.clone()?, Action::Switch(Some(p.fingerprint)))));
@@ -88,13 +106,18 @@ impl Watch {
             peers: homes.collect(),
             names: names.collect(),
             ways,
-            keyboard: settings.keyboard,
+            keyboard: Keyboard::WithMouse,
             delay: Duration::from_millis(settings.edge_delay_ms.into()),
             corner: settings.corner,
             hold_key: settings.hold_key,
             fullscreen_lock: settings.fullscreen_lock,
             stay: false,
-            shortcuts: last.into_iter().chain(stay).chain(peers).collect(),
+            shortcuts: last
+                .into_iter()
+                .chain(stay)
+                .chain(typing)
+                .chain(peers)
+                .collect(),
         }
     }
 
@@ -152,6 +175,12 @@ pub enum CaptureEvent {
     Stopped,
     /// The shortcut for [`Action::Stay`] was pressed.
     Stay,
+    /// The shortcut for [`Action::Type`] was pressed.
+    Type,
+    /// A click here while the keyboard types elsewhere.
+    Clicked,
+    /// The emergency key: from now on the keyboard types here.
+    TypeHere,
     ScreenChanged(Screen),
 }
 
