@@ -128,6 +128,7 @@ impl Computer {
             clipboard: Some(clipboard(&clipboard_content)),
             locked: unbounded_channel().1,
             active: active_out,
+            touched: watch::channel(()).1,
             keep_awake,
             folder: "unused".into(),
             downloads: downloads.path().into(),

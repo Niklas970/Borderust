@@ -397,7 +397,12 @@ fn sharing(window: &Window) -> Element<'_, Message> {
     }
     let mut body = column![list(
         tr!("Tastatur schreibt", "Keyboard types"),
-        if device::SPLITS {
+        if settings.typing == Typing::Click {
+            tr!(
+                "Auch ein Tippen direkt auf dem anderen Rechner zählt.",
+                "Touching the other computer itself counts, too."
+            )
+        } else if device::SPLITS {
             String::new()
         } else {
             tr!(

@@ -177,7 +177,7 @@ pub enum CaptureEvent {
     Stay,
     /// The shortcut for [`Action::Type`] was pressed.
     Type,
-    /// A click here while the keyboard types elsewhere.
+    /// A click here with the own mouse, or a touch.
     Clicked,
     /// The emergency key: from now on the keyboard types here.
     TypeHere,

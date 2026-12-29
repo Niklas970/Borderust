@@ -111,6 +111,11 @@ impl Engine {
         }
     }
 
+    /// Nobody uses this computer from another one.
+    pub fn is_alone(&self) -> bool {
+        self.place() == Place::Home && self.typists.is_empty()
+    }
+
     /// Whether the user keeps the own mouse where it is.
     pub fn stays(&self) -> bool {
         self.stay
@@ -278,7 +283,9 @@ impl Engine {
             }
             CaptureEvent::Clicked => {
                 self.clicked(None);
-                return vec![];
+                // Whoever types here may want to follow.
+                let tell = |who: &Fingerprint| Output::Send(*who, Message::Clicked);
+                return self.linked.iter().map(tell).collect();
             }
             CaptureEvent::TypeHere => {
                 self.clicked = None;
@@ -372,6 +379,10 @@ impl Engine {
                 let changes = typist.is_some_and(|(_, keys)| hold(keys, key, pressed));
                 let key = DeviceCommand::Key { key, pressed };
                 changes.then_some(Output::Device(key)).into_iter().collect()
+            }
+            Message::Clicked => {
+                self.clicked(Some(from));
+                vec![]
             }
             Message::Typing { on } => {
                 let released = self.let_go(from);
@@ -953,6 +964,25 @@ mod tests {
         a.handle(Input::Capture(CaptureEvent::Stopped));
         click(&mut a, false);
         assert_eq!((strike(&mut a), a.keyboard()), (None, Keyboard::Here));
+    }
+
+    #[test]
+    fn the_keyboard_follows_a_click_on_the_other_computer() {
+        let mut a = engine(&[RIGHT, TOP]);
+        a.splits = true;
+        let touch = || Input::Message(RIGHT, Message::Clicked);
+        assert!(a.handle(touch()).is_empty());
+        assert_eq!(a.keyboard(), Keyboard::WithMouse);
+        a.set_typing(Typing::Here);
+        assert!(a.handle(touch()).is_empty());
+        a.set_typing(Typing::Click);
+        click(&mut a, false);
+        assert_eq!(a.handle(touch()), [typing(RIGHT, true)]);
+        assert_eq!((strike(&mut a), a.place()), (Some(RIGHT), Place::Home));
+        // The others learn about a click here in the same way.
+        let told = a.handle(Input::Capture(CaptureEvent::Clicked));
+        let clicked = |who| Output::Send(who, Message::Clicked);
+        assert_eq!(told, [clicked(RIGHT), clicked(TOP), typing(RIGHT, false)]);
     }
 
     #[test]

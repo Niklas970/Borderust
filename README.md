@@ -39,7 +39,7 @@ As of December 2026.
 ## What Borderust does
 
 - **Push it over the edge.** The mouse switches on the side where the other screen stands: left, right, top or bottom. Clicks and scrolling go along.
-- **The keyboard follows, or stays.** It types where the mouse is. On Windows you can also let it follow the last click or stay on one computer, and a shortcut sends it back and forth. So you can type on one computer while the mouse is on the other.
+- **The keyboard follows, or stays.** It types where the mouse is. On Windows you can also let it follow the last click, also on the touchpad or touchscreen of the other computer, or stay on one computer, and a shortcut sends it back and forth. So you can type on one computer while the mouse is on the other.
 - **Shared clipboard.** Copied texts, pictures and files go along with the mouse, if you like only for some computers. What a password manager marks as secret stays where it is.
 - **Send files directly.** Choose files and they end up in the downloads folder of the other computer, without copy and paste.
 - **Arrange freely.** Drag every single screen in the window to where it stands, with Shift the whole computer. A screen can also stand between two screens of another computer, and several computers can stand in a row.
@@ -112,6 +112,7 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 - Windows running as administrator and the Windows sign-in screen cannot be controlled.
 - Without a mouse attached, the pointer may be invisible on Windows.
 - A keyboard attached to a Linux computer always goes along with the mouse or stays there, because the desktop only hands out both together.
+- A Linux computer does not learn about clicks. If the keyboard follows the last click, moving on its own touchpad is enough to fetch it.
 - Linux desktops other than KDE are untested.
 - Copied files: up to 16 GB together, 1 GB unless you change it. Links inside folders are left out.
 - Borderust only recognizes passwords that the password manager marks, as KeePassXC does. Browser extensions mostly do not. Text you select and copy yourself is shared as usual.
