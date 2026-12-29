@@ -9,12 +9,16 @@ use std::fmt;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::screen::Rect;
+use crate::{
+    identity::Fingerprint,
+    plan::{Placed, Plan},
+    screen::{Point, Rect, Side},
+};
 
 /// Raised on every incompatible change to the types in this module. Computers
 /// with different versions still have to understand [`Message::Hello`] and
 /// [`Message::Update`], so both keep their form and their place.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -84,27 +88,25 @@ pub enum Message {
     },
     /// The sender's monitors, so the receiver can draw them.
     Screens(Vec<Rect>),
-    /// The user moved a screen on the desk. The sender now stands at `edge`
-    /// of the receiver.
-    Arrange {
-        edge: Edge,
-    },
-    /// The pointer crosses into the receiver's screen. `position` is the place
-    /// along the edge, from 0.0 (top or left) to 1.0. `turn` ties the
-    /// following [`Motion`] datagrams to this visit.
+    /// How all screens stand on the desk, as the receiver sees it.
+    Arrange(Desk),
+    /// The pointer appears on the receiver's screen. `turn` ties the following
+    /// [`Motion`] datagrams to this visit.
     Enter {
         turn: u32,
-        position: f32,
+        at: Point,
     },
     /// The visiting side ends the visit, or the visited side refuses it. Every
     /// held key and button is released.
     Leave {
         turn: u32,
     },
-    /// The pointer left the visited screen again, at `position` along the edge
-    /// it came from.
+    /// The pointer left the visited screen through one of its
+    /// [`Message::Exits`]. `position` is the place along it, from 0.0 (top or
+    /// left) to 1.0.
     Return {
         turn: u32,
+        exit: Side,
         position: f32,
     },
     Button {
@@ -139,6 +141,58 @@ pub enum Message {
     Stay {
         on: bool,
     },
+    /// Where the mouse of the sender leaves the receiver, back home or to
+    /// another computer.
+    Exits(Vec<Side>),
+}
+
+/// A [`Plan`] on its way. Computers always have a name here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Desk {
+    changed: u64,
+    touching: bool,
+    screens: Vec<Spot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Spot {
+    /// Missing for the receiver.
+    who: Option<[u8; 32]>,
+    x: i32,
+    y: i32,
+    monitor: Rect,
+}
+
+impl Desk {
+    /// For `peer`, which knows this computer as `own`.
+    pub fn new(plan: &Plan, peer: Fingerprint, own: Fingerprint) -> Self {
+        let screens = plan.screens().map(|screen| {
+            let who = screen.who.unwrap_or(own);
+            Spot {
+                who: (who != peer).then(|| *who.as_bytes()),
+                x: screen.x,
+                y: screen.y,
+                monitor: screen.monitor,
+            }
+        });
+        Self {
+            changed: plan.changed,
+            touching: plan.touching,
+            screens: screens.collect(),
+        }
+    }
+
+    pub fn into_plan(self) -> Plan {
+        let screens = self.screens.into_iter().map(|spot| Placed {
+            who: spot.who.map(Fingerprint::from_bytes),
+            x: spot.x,
+            y: spot.y,
+            present: true,
+            monitor: spot.monitor,
+        });
+        let sane = screens.filter(|s| s.area().is_sane() && s.monitor.is_sane());
+        Plan::new(self.changed, self.touching, sane.collect())
+    }
 }
 
 /// Relative pointer movement in pixels.
@@ -175,7 +229,7 @@ mod tests {
             },
             Message::Enter {
                 turn: 7,
-                position: 0.25,
+                at: Point { x: 0.25, y: -3.0 },
             },
             Message::Leave { turn: 7 },
             Message::Button {

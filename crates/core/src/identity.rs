@@ -18,6 +18,10 @@ impl Fingerprint {
         Self(Sha256::digest(cert).into())
     }
 
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }

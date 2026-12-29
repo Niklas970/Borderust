@@ -9,12 +9,13 @@ use std::{
 
 use borderust_core::{
     clipboard::{Clipboard, Content, Request},
-    config::{Config, Feel, Peer, Settings},
+    config::{Config, Feel, Peer},
     device::{CaptureEvent, DeviceCommand, Mouse},
     engine::Place,
-    identity::Identity,
+    identity::{Fingerprint, Identity},
     link::Port,
     meeting::Arrival,
+    plan::Placed,
     protocol::{Button, Edge, Key},
     screen::{Point, Rect, Screen},
     share::{self, Event, LinkState, Order, Overview, Tools},
@@ -62,7 +63,7 @@ fn clipboard(content: &Shared) -> Clipboard {
 
 struct Computer {
     port: Port,
-    config: Config,
+    config: Arc<Mutex<Config>>,
     mouse: UnboundedSender<CaptureEvent>,
     commands: UnboundedReceiver<DeviceCommand>,
     links: mpsc::Sender<Arrival>,
@@ -131,10 +132,27 @@ impl Computer {
             folder: "unused".into(),
             downloads: downloads.path().into(),
         };
-        let watcher = move |event| {
-            let _ = events_in.send(event);
+        let start = config.clone();
+        let config = Arc::new(Mutex::new(config));
+        let watcher = {
+            let (config, orders) = (config.clone(), orders.clone());
+            // The rest of the program does the same.
+            move |event| {
+                let mut config = config.lock().unwrap();
+                let before = config.clone();
+                match &event {
+                    Event::Arrange(plan) => config.follow(plan),
+                    Event::Screens(who, monitors) => config.see(*who, monitors),
+                    _ => {}
+                }
+                if *config != before {
+                    let _ = orders.send(Order::Configure(config.clone()));
+                }
+                let _ = events_in.send(event);
+            }
         };
-        let task = share::run(device, tools, config.clone(), arrivals, orders_out, watcher);
+        let own = identity.fingerprint();
+        let task = share::run(own, device, tools, start, arrivals, orders_out, watcher);
         Self {
             port,
             config,
@@ -184,9 +202,38 @@ impl Computer {
         }
     }
 
+    fn change(&self, change: impl FnOnce(&mut Config)) {
+        let mut config = self.config.lock().unwrap();
+        change(&mut config);
+        self.orders.send(Order::Configure(config.clone())).unwrap();
+    }
+
+    fn peer(&self, number: usize) -> Fingerprint {
+        self.config.lock().unwrap().peers[number].fingerprint
+    }
+
+    /// The device finds the first way at this edge.
     fn cross(&self, edge: Edge) {
-        let position = 0.5;
-        self.send(CaptureEvent::Crossed { edge, position });
+        let ways = self.config.lock().unwrap().plan.ways();
+        let mut own = ways.iter().filter(|w| w.from.is_none());
+        let way = own.find(|w| w.exit.edge == edge).expect("nobody is there");
+        let (to, at) = (way.to.unwrap(), way.entrance.entry(0.5));
+        self.send(CaptureEvent::Crossed { to, at });
+    }
+
+    /// Everyone has a place on the desk, and the others have heard of it.
+    async fn settled(&mut self) {
+        self.until(complete).await;
+        let is_placed = || {
+            let config = self.config.lock().unwrap();
+            let mut peers = config.peers.iter();
+            peers.all(|p| config.plan.knows(Some(p.fingerprint)))
+        };
+        while !is_placed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while self.commands.try_recv().is_ok() {}
     }
 
     fn send(&self, event: CaptureEvent) {
@@ -237,8 +284,8 @@ async fn pair() -> (Computer, Computer) {
     let mut a = Computer::start(&id_a, &[(&id_b, Edge::Right)]);
     let mut b = Computer::start(&id_b, &[(&id_a, Edge::Left)]);
     join(&a, &b).await;
-    a.until(complete).await;
-    b.until(complete).await;
+    a.settled().await;
+    b.settled().await;
     (a, b)
 }
 
@@ -247,8 +294,8 @@ async fn mouse_and_keyboard_visit_and_return() {
     let (mut a, mut b) = pair().await;
     a.cross(Edge::Right);
     assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
-    a.until(|o| o.place == Place::Away(Edge::Right)).await;
-    b.until(|o| o.place == Place::Visited(Edge::Left)).await;
+    a.until(|o| matches!(o.place, Place::Away(_))).await;
+    b.until(|o| matches!(o.place, Place::Visited(_))).await;
 
     let (button, key) = (Button::Left, Key(30));
     for pressed in [true, false] {
@@ -280,10 +327,10 @@ async fn the_clipboard_goes_along() {
 #[tokio::test]
 async fn the_clipboard_can_stay_at_home() {
     let (mut a, mut b) = pair().await;
-    let mut config = a.config.clone();
-    config.settings.clipboard = false;
-    config.settings.edge_delay_ms = 50;
-    a.orders.send(Order::Configure(config)).unwrap();
+    a.change(|config| {
+        config.settings.clipboard = false;
+        config.settings.edge_delay_ms = 50;
+    });
     // The change of the edge shows that the settings have arrived.
     a.commands.recv().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -334,21 +381,17 @@ async fn a_pause_releases_what_is_held() {
 #[tokio::test]
 async fn moving_a_screen_moves_it_on_both_sides() {
     let (mut a, mut b) = pair().await;
-    let who = a.config.peers[0].fingerprint;
-    let mut config = a.config.clone();
-    config.arrange(who, Edge::Top);
-    a.orders.send(Order::Configure(config)).unwrap();
-    loop {
-        if let Some(Event::Arrange(_, edge)) = b.events.recv().await {
-            assert_eq!(edge, Edge::Bottom);
-            break;
-        }
-    }
+    let who = a.peer(0);
+    a.change(|config| config.move_to(who, Edge::Top));
     a.until(|o| o.computers[0].edge == Edge::Top).await;
-    a.cross(Edge::Right);
-    assert_eq!(a.next().await, DeviceCommand::Release { at: None });
+    b.until(|o| o.computers[0].edge == Edge::Bottom).await;
     a.cross(Edge::Top);
     assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+    // It leaves over the new edge, too.
+    a.send(CaptureEvent::Motion { dx: -90.0, dy: 0.0 });
+    assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
+    a.send(CaptureEvent::Motion { dx: 0.0, dy: 90.0 });
+    a.until(|o| o.place == Place::Home).await;
 }
 
 #[tokio::test]
@@ -382,11 +425,11 @@ async fn only_the_screen_with_the_mouse_is_bright() {
 
     let (mut a, mut b) = pair().await;
     for computer in [&mut a, &mut b] {
-        let mut config = computer.config.clone();
-        config.settings.dim = 50;
-        // Shows that the settings have arrived.
-        config.settings.edge_delay_ms = 50;
-        computer.orders.send(Order::Configure(config)).unwrap();
+        computer.change(|config| {
+            config.settings.dim = 50;
+            // Shows that the settings have arrived.
+            config.settings.edge_delay_ms = 50;
+        });
         computer.commands.recv().await;
         assert_eq!(*computer.dimmed.borrow(), 0);
     }
@@ -417,9 +460,9 @@ async fn one_mouse_visits_two_computers() {
     let mut c = Computer::start(&id_c, &[(&id_a, Edge::Right)]);
     join(&a, &b).await;
     join(&a, &c).await;
-    a.until(complete).await;
-    b.until(complete).await;
-    c.until(complete).await;
+    a.settled().await;
+    b.settled().await;
+    c.settled().await;
 
     a.cross(Edge::Right);
     assert!(matches!(b.next().await, DeviceCommand::MoveTo(_)));
@@ -427,29 +470,71 @@ async fn one_mouse_visits_two_computers() {
     a.next().await;
     a.cross(Edge::Left);
     assert!(matches!(c.next().await, DeviceCommand::MoveTo(_)));
-    a.until(|o| o.place == Place::Away(Edge::Left)).await;
+    a.until(|o| matches!(o.place, Place::Away(_))).await;
+}
+
+/// Two screens with the one of another computer between them, and one computer
+/// behind the other.
+#[tokio::test]
+async fn the_mouse_crosses_a_whole_row() {
+    let (id_a, id_b, id_c) = (identity(), identity(), identity());
+    let mut a = Computer::start(&id_a, &[(&id_b, Edge::Right), (&id_c, Edge::Top)]);
+    let mut b = Computer::start(&id_b, &[(&id_a, Edge::Left)]);
+    let mut c = Computer::start(&id_c, &[(&id_a, Edge::Bottom)]);
+    join(&a, &b).await;
+    join(&a, &c).await;
+    a.settled().await;
+    b.settled().await;
+    c.settled().await;
+    let who = a.peer(1);
+    a.change(|config| {
+        let own = |s: &Placed| s.who == Some(who);
+        let screens = config.plan.screens().filter(|s| own(s)).cloned().collect();
+        let far = Point {
+            x: 9000.0,
+            y: 250.0,
+        };
+        let plan = config.plan.lift(own).put(screens, far, |_, _| true);
+        config.arrange(plan);
+    });
+    // `b` does not know `c`, but the mouse leaves it on both sides.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let push = |dx| CaptureEvent::Motion { dx, dy: 0.0 };
+    a.copy("from a");
+    a.cross(Edge::Right);
+    b.next().await;
+    b.has("from a").await;
+    b.copy("from b!");
+    a.send(push(2000.0));
+    assert!(matches!(c.next().await, DeviceCommand::MoveTo(_)));
+    a.until(|o| o.place == Place::Away(who)).await;
+    b.until(|o| o.place == Place::Home).await;
+    c.has("from b!").await;
+    a.send(push(-2000.0));
+    let last = Point { x: 997.0, y: 249.5 };
+    assert_eq!(b.next().await, DeviceCommand::MoveTo(last));
+    a.send(push(-2000.0));
+    assert_eq!(a.next().await, DeviceCommand::Release { at: Some(last) });
 }
 
 #[tokio::test]
 async fn the_clipboard_can_stay_away_from_one_computer() {
     let (mut a, mut b) = pair().await;
     // Either side can refuse, and the other one hears of it.
-    b.config.peers[0].clipboard = false;
-    b.orders.send(Order::Configure(b.config.clone())).unwrap();
+    b.change(|config| config.peers[0].clipboard = false);
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.copy("from a");
     b.copy("from b");
     a.cross(Edge::Right);
-    a.until(|o| o.place == Place::Away(Edge::Right)).await;
-    b.until(|o| o.place == Place::Visited(Edge::Left)).await;
+    a.until(|o| matches!(o.place, Place::Away(_))).await;
+    b.until(|o| matches!(o.place, Place::Visited(_))).await;
     a.send(CaptureEvent::Stopped);
     b.until(|o| o.place == Place::Home).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.has("from a").await;
     b.has("from b").await;
 
-    b.config.peers[0].clipboard = true;
-    b.orders.send(Order::Configure(b.config.clone())).unwrap();
+    b.change(|config| config.peers[0].clipboard = true);
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.cross(Edge::Right);
     b.has("from a").await;
@@ -463,13 +548,8 @@ async fn files_go_straight_to_the_downloads() {
     std::fs::write(&file, "content").unwrap();
     b.copy("still there");
     // Works without the shared clipboard, too.
-    let mut config = b.config.clone();
-    config.settings = Settings {
-        clipboard: false,
-        ..Settings::default()
-    };
-    b.orders.send(Order::Configure(config)).unwrap();
-    let who = a.config.peers[0].fingerprint;
+    b.change(|config| config.settings.clipboard = false);
+    let who = a.peer(0);
     a.orders.send(Order::SendFiles(who, vec![file])).unwrap();
     b.hears(&Event::FilesSaved).await;
     let arrived = std::fs::read(b.downloads.path().join("a.txt"));
@@ -500,10 +580,9 @@ async fn a_shortcut_keeps_the_mouse() {
             break watch;
         }
     };
-    assert_eq!(watch.edges, [Edge::Right]);
+    assert_eq!(watch.ways.len(), 1);
     // Other settings do not end it.
-    a.config.settings.corner = 5;
-    a.orders.send(Order::Configure(a.config.clone())).unwrap();
+    a.change(|config| config.settings.corner = 5);
     loop {
         if let Some(DeviceCommand::Watch(watch)) = a.commands.recv().await {
             assert!(watch.stay && watch.corner == 5);

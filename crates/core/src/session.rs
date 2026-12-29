@@ -37,9 +37,9 @@ use crate::{
     meeting::{self, Everyone},
     notice,
     pairing::{self, Ask},
+    plan::Plan,
     protocol::Edge,
     ring,
-    screen::Passage,
     selftest::{self, Check, Facts},
     share::{self, Event, Order, Overview, Tools},
     tls::Trust,
@@ -100,12 +100,12 @@ pub enum Command {
     SameCode(bool),
     Edge(Edge),
     Settings(Settings),
-    /// Moves a peer to another side.
-    Arrange(Fingerprint, Edge),
+    /// The user has moved screens on the desk.
+    Arrange(Plan),
+    /// Moves all screens of a peer to one side.
+    Side(Fingerprint, Edge),
     /// How the own mouse behaves on a peer.
     Feel(Fingerprint, Feel),
-    /// The part of the edge that leads to a peer. Nothing for all of it.
-    Passage(Fingerprint, Option<Passage>),
     Shortcut(Shortcut, Option<Combination>),
     /// Whether copied things go to a peer and come from it.
     ShareClipboard(Fingerprint, bool),
@@ -208,17 +208,15 @@ async fn run(
                         lang::set(settings.language);
                         store.change(|config| config.settings = settings);
                     }
-                    Some(Command::Arrange(who, edge)) => {
-                        store.change(|config| config.arrange(who, edge));
+                    Some(Command::Arrange(plan)) => {
+                        store.change(|config| config.arrange(plan));
+                    }
+                    Some(Command::Side(who, edge)) => {
+                        store.change(|config| config.move_to(who, edge));
                     }
                     Some(Command::Feel(who, feel)) => store.change(|config| {
                         if let Some(peer) = config.peer_mut(who) {
                             peer.feel = feel;
-                        }
-                    }),
-                    Some(Command::Passage(who, passage)) => store.change(|config| {
-                        if let Some(peer) = config.peer_mut(who) {
-                            peer.passage = passage;
                         }
                     }),
                     Some(Command::Shortcut(which, keys)) => {
@@ -244,7 +242,7 @@ async fn run(
                     }
                     Some(Command::Check) => store.check(port),
                     Some(Command::Remove(who)) => {
-                        store.change(|config| config.peers.retain(|p| p.fingerprint != who));
+                        store.change(|config| config.remove(who));
                         break Command::Start;
                     }
                     Some(next) => break next,
@@ -370,7 +368,8 @@ impl Store<'_> {
                 }
             }
             Event::NotSent(reason) => self.notice(reason),
-            Event::Arrange(who, edge) => self.change(|config| config.arrange(who, edge)),
+            Event::Arrange(plan) => self.change(|config| config.follow(&plan)),
+            Event::Screens(who, monitors) => self.change(|config| config.see(who, &monitors)),
             Event::Seen(who, address) => self.change(|config| {
                 if let Some(peer) = config.peer_mut(who) {
                     peer.address = address;
@@ -515,7 +514,9 @@ impl Job<'_> {
         let (links_in, links) = mpsc::channel(4);
         let own = identity.fingerprint();
         let watcher = |event| self.store.heard(event);
-        let mut sharing = Box::pin(share::run(mouse, tools, config, links, orders, watcher));
+        let mut sharing = Box::pin(share::run(
+            own, mouse, tools, config, links, orders, watcher,
+        ));
         // Ends the links with it, so sharing can put everything back in place.
         let connecting = async {
             tokio::select! {

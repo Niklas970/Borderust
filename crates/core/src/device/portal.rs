@@ -43,10 +43,12 @@ use super::{Action, CaptureEvent, DeviceCommand, Mouse, Step, Watch};
 use crate::{
     config::HoldKey,
     desktop_entry,
+    identity::Fingerprint,
     journal::{self, Station},
     keys::{Combination, Held, in_mask},
+    plan::Way,
     protocol::{Button, Edge, Key},
-    screen::{Point, Rect, Screen, Segment},
+    screen::{Point, Rect, Screen, Side},
     tr,
 };
 
@@ -154,41 +156,39 @@ async fn run(
             Some(signal) = activated.next() => {
                 capture.active = signal.activation_id();
                 let barrier = signal.barrier_id();
-                let Some((edge, position)) = capture.locate(barrier, signal.cursor_position())
-                else {
+                let cursor = signal.cursor_position().map(|(x, y)| Point {
+                    x: x.into(),
+                    y: y.into(),
+                });
+                if let Some((to, at)) = capture.called.take() {
+                    capture.cross(to, at, &events)?;
+                    continue;
+                }
+                let corner = capture.watch.corner.into();
+                let found = capture.locate(barrier, cursor).filter(|(way, position)| {
+                    !capture.watch.stay && !way.exit.in_corner(*position, corner)
+                });
+                let Some((way, position)) = found else {
                     capture.release(None).await?;
                     continue;
                 };
-                let corner = capture.watch.corner.into();
-                let passable = signal.cursor_position().is_none_or(|(x, y)| {
-                    let (x, y) = (x.into(), y.into());
-                    capture.screen.leads_out(edge, Point { x, y })
-                });
-                if std::mem::take(&mut capture.called) {
-                    capture.cross(edge, position, &events)?;
-                } else if capture.watch.stay
-                    || !passable
-                    || capture.screen.in_corner(edge, position, corner) {
-                    capture.release(None).await?;
-                } else {
-                    let ask = capture.watch.hold_key != HoldKey::None;
-                    let until = Instant::now() + capture.watch.delay;
-                    let push = Push { edge, position, until, pulled: 0.0, ask };
-                    capture.push(push, &events).await?;
-                }
+                let ask = capture.watch.hold_key != HoldKey::None;
+                let until = Instant::now() + capture.watch.delay;
+                let push = Push { way, position, until, pulled: 0.0, ask };
+                capture.push(push, &events).await?;
             }
             () = sleep_until(pushed_until.unwrap_or_else(Instant::now)), if pushed_until.is_some() => {
                 match capture.pushing.take() {
                     // The desktop did not say what is held.
                     Some(Push { ask: true, .. }) => capture.release(None).await?,
-                    Some(Push { edge, position, .. }) => capture.cross(edge, position, &events)?,
+                    Some(push) => capture.go(&push, &events)?,
                     None => {}
                 }
             }
             // While the mouse is away, its keys arrive below instead.
             Some(action) = switch.recv() => match action {
                 _ if capture.active.is_some() => {}
-                Action::Switch(edge) => call(capture, control, edge)?,
+                Action::Switch(who) => call(capture, control, who)?,
                 Action::Stay => events.send(CaptureEvent::Stay)?,
             },
             Some(signal) = deactivated.next() => {
@@ -229,8 +229,8 @@ async fn run(
                     Some(CaptureEvent::Stopped) => {
                         capture.release(None).await?;
                         events.send(CaptureEvent::Stopped)?;
-                        if let Some(edge) = capture.next.take() {
-                            call(capture, control, Some(edge))?;
+                        if let Some(who) = capture.next.take() {
+                            call(capture, control, Some(who))?;
                         }
                     }
                     Some(CaptureEvent::Stay) => events.send(CaptureEvent::Stay)?,
@@ -250,8 +250,7 @@ async fn run(
                         shortcuts.abort();
                         shortcuts = Shortcuts::start(&bus, &watch, &switch_in);
                     }
-                    let moved = watch.edges != capture.watch.edges
-                        || watch.passages != capture.watch.passages;
+                    let moved = watch.ways != capture.watch.ways;
                     capture.watch = watch;
                     if moved {
                         capture.watch_edges().await?;
@@ -265,10 +264,11 @@ async fn run(
     }
 }
 
-/// Sends the mouse to the peer at `edge` or to the one visited last.
-fn call(capture: &mut Capture, control: &mut Control, edge: Option<Edge>) -> Result<()> {
-    if let Some(point) = capture.way_out(edge) {
-        capture.called = true;
+/// Sends the mouse to this peer or to the one visited last.
+fn call(capture: &mut Capture, control: &mut Control, who: Option<Fingerprint>) -> Result<()> {
+    let target = capture.watch.target(who, capture.last);
+    if let (Some(target), Some(point)) = (target, capture.way_out()) {
+        capture.called = Some(target);
         control.execute(&DeviceCommand::MoveTo(point))?;
     }
     Ok(())
@@ -284,7 +284,7 @@ async fn libei(fd: OwnedFd, kind: ContextType) -> Result<(Connection, EiConvertE
 
 /// The mouse waits at the edge until it has pushed long enough.
 struct Push {
-    edge: Edge,
+    way: Way,
     position: f32,
     until: Instant,
     pulled: f32,
@@ -303,10 +303,10 @@ impl Shortcuts {
         used: &UnboundedSender<Action>,
     ) -> tokio::task::JoinHandle<()> {
         let (bus, used) = (bus.clone(), used.clone());
-        let wanted = watch.shortcuts.clone();
+        let (wanted, names) = (watch.shortcuts.clone(), watch.names.clone());
         tokio::spawn(async move {
             // Without the portal, or if the user declines, the edge still works.
-            if let Err(error) = Self::listen(bus, &wanted, used).await {
+            if let Err(error) = Self::listen(bus, &wanted, &names, used).await {
                 journal::note(format!("{error:#}"));
             }
         })
@@ -315,6 +315,7 @@ impl Shortcuts {
     async fn listen(
         bus: zbus::Connection,
         wanted: &[(Combination, Action)],
+        names: &[(Fingerprint, String)],
         used: UnboundedSender<Action>,
     ) -> Result<()> {
         if wanted.is_empty() {
@@ -324,7 +325,7 @@ impl Shortcuts {
         // another name.
         let name = |keys: &Combination, action: Action| match action {
             Action::Switch(None) => format!("switch {}", keys.trigger()),
-            Action::Switch(Some(edge)) => format!("{edge:?} {}", keys.trigger()),
+            Action::Switch(Some(who)) => format!("{who} {}", keys.trigger()),
             Action::Stay => format!("stay {}", keys.trigger()),
         };
         let shortcuts: Vec<_> = wanted
@@ -334,17 +335,10 @@ impl Shortcuts {
                     Action::Switch(None) => {
                         tr!("Maus zum anderen Rechner", "Mouse to the other computer")
                     }
-                    Action::Switch(Some(Edge::Left)) => {
-                        tr!("Maus nach links", "Mouse to the left")
-                    }
-                    Action::Switch(Some(Edge::Right)) => {
-                        tr!("Maus nach rechts", "Mouse to the right")
-                    }
-                    Action::Switch(Some(Edge::Top)) => {
-                        tr!("Maus nach oben", "Mouse to the top")
-                    }
-                    Action::Switch(Some(Edge::Bottom)) => {
-                        tr!("Maus nach unten", "Mouse to the bottom")
+                    Action::Switch(Some(who)) => {
+                        let name = names.iter().find(|(known, _)| known == who);
+                        let name = name.map_or("?", |(_, name)| name);
+                        tr!("Maus zu {name}", "Mouse to {name}")
                     }
                     Action::Stay => tr!("Maus festhalten", "Keep the mouse here"),
                 };
@@ -378,8 +372,8 @@ struct Capture {
     connection: Connection,
     events: EiConvertEventStream,
     watch: Watch,
-    /// The side each barrier belongs to.
-    barriers: Vec<(BarrierID, Edge)>,
+    /// The side of a monitor each barrier covers.
+    barriers: Vec<(BarrierID, Side)>,
     screen: Screen,
     /// Identifies the running visit.
     active: Option<u32>,
@@ -388,10 +382,10 @@ struct Capture {
     /// same time, but on another way.
     modifiers: Option<u32>,
     /// Where the mouse goes once it is back, because a shortcut said so.
-    next: Option<Edge>,
-    /// A shortcut sent the mouse to the edge.
-    called: bool,
-    last_edge: Option<Edge>,
+    next: Option<Fingerprint>,
+    /// A shortcut sent the mouse to the edge, to get there.
+    called: Option<(Fingerprint, Point)>,
+    last: Option<Fingerprint>,
     held: Held,
 }
 
@@ -424,8 +418,8 @@ impl Capture {
             pushing: None,
             modifiers: None,
             next: None,
-            called: false,
-            last_edge: None,
+            called: None,
+            last: None,
             held: Held::default(),
         })
     }
@@ -454,7 +448,7 @@ impl Capture {
         portal: &InputCapture,
         session: &Session<InputCapture>,
         watch: &Watch,
-    ) -> Result<(Screen, Vec<(BarrierID, Edge)>)> {
+    ) -> Result<(Screen, Vec<(BarrierID, Side)>)> {
         let zones = portal.zones(session, Default::default()).await?;
         let zones = zones.response()?;
         let monitors = zones
@@ -469,16 +463,12 @@ impl Capture {
                 })
             })
             .collect::<Result<_>>()?;
-        let screen = Screen::new(monitors)?.with_passages(&watch.passages);
-        let lines = watch.edges.iter().flat_map(|edge| {
-            let segments = screen.segments(*edge);
-            let line = |segment| (*edge, barrier_line(&segment, *edge));
-            segments.into_iter().map(line).collect::<Vec<_>>()
-        });
-        let lines: Vec<_> = (1..).filter_map(BarrierID::new).zip(lines).collect();
+        let screen = Screen::new(monitors)?;
+        let sides = watched(&screen, &watch.ways).into_iter();
+        let lines: Vec<_> = (1..).filter_map(BarrierID::new).zip(sides).collect();
         let barriers: Vec<_> = lines
             .iter()
-            .map(|(id, (_, line))| Barrier::new(*id, *line))
+            .map(|(id, side)| Barrier::new(*id, barrier_line(side)))
             .collect();
         let response = portal
             .set_pointer_barriers(session, &barriers, zones.zone_set(), Default::default())
@@ -491,9 +481,7 @@ impl Capture {
                 "This edge of the screen cannot be watched"
             )
         );
-        let sides = lines.into_iter().map(|(id, (edge, _))| (id, edge));
-        let sides = sides.collect();
-        Ok((screen, sides))
+        Ok((screen, lines))
     }
 
     async fn watch_edges(&mut self) -> Result<()> {
@@ -502,45 +490,37 @@ impl Capture {
         Ok(())
     }
 
-    /// Which side the pointer hit, and where.
+    /// Which way the pointer takes, and where.
     fn locate(
         &self,
         barrier: Option<ActivatedBarrier>,
-        cursor: Option<(f32, f32)>,
-    ) -> Option<(Edge, f32)> {
-        let cursor = cursor.map(|(x, y)| Point {
-            x: x.into(),
-            y: y.into(),
-        });
-        let known = match barrier {
+        cursor: Option<Point>,
+    ) -> Option<(Way, f32)> {
+        let hit = match barrier {
             Some(ActivatedBarrier::Barrier(id)) => {
                 let side = self.barriers.iter().find(|(known, _)| *known == id);
-                side.map(|(_, edge)| *edge)
+                side.map(|(_, side)| side)
             }
             _ => None,
         };
-        let edge = known.or_else(|| self.screen.closest_edge(cursor?, &self.watch.edges))?;
-        let position = cursor.map_or(0.5, |cursor| self.screen.position(edge, cursor));
-        Some((edge, position))
+        let ways = self.watch.ways.iter().filter(|way| {
+            hit.is_none_or(|hit| (hit.monitor, hit.edge) == (way.exit.monitor, way.exit.edge))
+        });
+        let Some(cursor) = cursor else {
+            return ways.copied().next().map(|way| (way, 0.5));
+        };
+        let distance = |way: &&Way| way.exit.distance(cursor);
+        let way = ways
+            .filter(|way| way.exit.is_beside(cursor))
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        Some((*way, way.exit.position(cursor)))
     }
 
-    /// A place beyond the edge, so the pointer hits its barrier.
-    fn way_out(&self, wish: Option<Edge>) -> Option<Point> {
-        let last = wish
-            .or(self.last_edge)
-            .filter(|e| self.watch.edges.contains(e));
-        let edge = last.or(self.watch.edges.first().copied())?;
-        let inside = self.screen.entry(edge, 0.5);
-        let (dx, dy) = match edge {
-            Edge::Left => (-1.0, 0.0),
-            Edge::Right => (1.0, 0.0),
-            Edge::Top => (0.0, -1.0),
-            Edge::Bottom => (0.0, 1.0),
-        };
-        Some(Point {
-            x: inside.x + 3.0 * dx,
-            y: inside.y + 3.0 * dy,
-        })
+    /// A place beyond the edge, so the pointer hits a barrier. Which one does
+    /// not matter.
+    fn way_out(&self) -> Option<Point> {
+        let (_, side) = self.barriers.first()?;
+        Some(side.outwards(side.entry(0.5), 3.0))
     }
 
     /// Something happens while the mouse still pushes. Everything but pushing
@@ -550,7 +530,7 @@ impl Capture {
             return Ok(());
         };
         if let CaptureEvent::Motion { dx, dy } = event {
-            let outward = match push.edge {
+            let outward = match push.way.exit.edge {
                 Edge::Left => -dx,
                 Edge::Right => *dx,
                 Edge::Top => -dy,
@@ -577,17 +557,24 @@ impl Capture {
             self.pushing = Some(push);
             return Ok(());
         }
-        self.cross(push.edge, push.position, events)
+        self.go(&push, events)
+    }
+
+    fn go(&mut self, push: &Push, events: &UnboundedSender<CaptureEvent>) -> Result<()> {
+        match push.way.to {
+            Some(to) => self.cross(to, push.way.entrance.entry(push.position), events),
+            None => Ok(()),
+        }
     }
 
     fn cross(
         &mut self,
-        edge: Edge,
-        position: f32,
+        to: Fingerprint,
+        at: Point,
         events: &UnboundedSender<CaptureEvent>,
     ) -> Result<()> {
-        self.last_edge = Some(edge);
-        Ok(events.send(CaptureEvent::Crossed { edge, position })?)
+        self.last = Some(to);
+        Ok(events.send(CaptureEvent::Crossed { to, at })?)
     }
 
     async fn enable(&self) -> Result<()> {
@@ -652,8 +639,8 @@ impl Capture {
                 let is_new = self.held.update(key, pressed);
                 let shortcut = self.watch.shortcut(&self.held, key);
                 match shortcut.filter(|_| pressed && is_new) {
-                    Some(Action::Switch(edge)) => {
-                        self.next = edge.filter(|_| edge != self.last_edge);
+                    Some(Action::Switch(who)) => {
+                        self.next = who.filter(|_| who != self.last);
                         Some(CaptureEvent::Stopped)
                     }
                     Some(Action::Stay) => Some(CaptureEvent::Stay),
@@ -676,20 +663,35 @@ impl Capture {
     }
 }
 
-/// The line the pointer must hit, covering the whole side of the monitor. KDE
-/// refuses anything shorter, even if only a part leads to the peer. The portal counts lines between pixels, so right and bottom lie one past the
-/// last pixel.
-fn barrier_line(segment: &Segment, edge: Edge) -> (i32, i32, i32, i32) {
-    let (line, first, last) = (
-        segment.line as i32,
-        segment.ends.0 as i32,
-        segment.ends.1 as i32,
-    );
-    match edge {
-        Edge::Left => (line, first, line, last),
-        Edge::Right => (line + 1, first, line + 1, last),
-        Edge::Top => (first, line, last, line),
-        Edge::Bottom => (first, line + 1, last, line + 1),
+/// The sides at which KDE lets the pointer out. Between two monitors it does
+/// not, and it refuses anything shorter than the whole side.
+fn watched(screen: &Screen, ways: &[Way]) -> Vec<Side> {
+    let mut sides: Vec<Side> = vec![];
+    for exit in ways.iter().map(|way| way.exit) {
+        let side = Side::whole(exit.monitor, exit.edge);
+        let known = screen.monitors().contains(&exit.monitor);
+        if known && !screen.is_inner(exit.edge, &exit.monitor) && !sides.contains(&side) {
+            sides.push(side);
+        }
+    }
+    sides
+}
+
+/// The line the pointer must hit. The portal counts lines between pixels, so
+/// right and bottom lie one past the last pixel.
+fn barrier_line(side: &Side) -> (i32, i32, i32, i32) {
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = side.monitor;
+    let (first, last) = (side.first, side.last);
+    match side.edge {
+        Edge::Left => (x, first, x, last),
+        Edge::Right => (x + width, first, x + width, last),
+        Edge::Top => (first, y, last, y),
+        Edge::Bottom => (first, y + height, last, y + height),
     }
 }
 
@@ -953,7 +955,6 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::Passage;
 
     #[test]
     fn barriers_enclose_the_monitor() {
@@ -963,15 +964,7 @@ mod tests {
             width: 1920,
             height: 1080,
         };
-        let passage = Passage {
-            start: 0.2,
-            end: 0.4,
-            monitor,
-        };
-        let edges = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
-        let screen = Screen::new(vec![monitor]).unwrap();
-        let screen = screen.with_passages(&edges.map(|edge| (edge, passage)));
-        let barrier_line = |edge| super::barrier_line(&screen.segments(edge)[0], edge);
+        let barrier_line = |edge| super::barrier_line(&Side::whole(monitor, edge));
         assert_eq!(barrier_line(Edge::Left), (100, 50, 100, 1129));
         assert_eq!(barrier_line(Edge::Right), (2020, 50, 2020, 1129));
         assert_eq!(barrier_line(Edge::Top), (100, 50, 2019, 50));

@@ -15,8 +15,9 @@ use borderust_core::{
     firewall::Help,
     identity::Fingerprint,
     journal,
+    plan::{Plan, Way},
     protocol::Edge,
-    screen::{Passage, Rect},
+    screen::is_inner,
     selftest::{Check, Outcome},
     session::{Command, DEFAULT_PORT, Status},
     share::{Computer, LinkState, Overview},
@@ -107,8 +108,8 @@ pub enum Message {
     /// The same for the mouse on one computer.
     DraftFeel(Fingerprint, Feel),
     SaveFeel(Fingerprint),
-    DraftPassage(Fingerprint, Passage),
-    SavePassage(Fingerprint),
+    /// The screens were put into other places.
+    Arrange(Plan),
     Open(Option<Fingerprint>),
     Record(Option<Shortcut>),
     /// Asks for files for this computer.
@@ -210,15 +211,10 @@ impl Window {
                     self.send(Command::Feel(who, peer.feel));
                 }
             }
-            Message::DraftPassage(who, passage) => {
-                if let Some(peer) = self.config.peer_mut(who) {
-                    peer.passage = Some(passage);
-                }
-            }
-            Message::SavePassage(who) => {
-                if let Some(peer) = self.config.peer(who) {
-                    self.send(Command::Passage(who, peer.passage));
-                }
+            Message::Arrange(plan) => {
+                // Nothing jumps back until the answer comes.
+                self.config.plan = plan.clone();
+                self.send(Command::Arrange(plan));
             }
             Message::Record(shortcut) => self.recording = shortcut,
             Message::Key(event) if self.recording.is_none() => {
@@ -380,19 +376,13 @@ impl Window {
         })
     }
 
-    /// Of this computer.
-    pub fn monitors(&self) -> &[Rect] {
-        match &self.status {
-            Status::Sharing(overview) => &overview.monitors,
-            _ => &[],
-        }
-    }
-
     /// For the tray.
     pub fn state(&self) -> State {
         let connected = |o: &Overview| o.computers.iter().any(|c| c.state == LinkState::Linked);
         let (title, connected) = match &self.status {
-            Status::Sharing(overview) => (headline(overview).0, connected(overview)),
+            Status::Sharing(overview) => {
+                (headline(overview, &self.config.plan).0, connected(overview))
+            }
             Status::Paused => (tr!("Pausiert", "Paused"), false),
             Status::Failed(_) => (tr!("Das hat nicht geklappt", "That did not work"), false),
             Status::Preparing { .. } => (tr!("Einen Moment …", "One moment …"), false),
@@ -534,7 +524,7 @@ impl Window {
     }
 
     fn sharing<'a>(&'a self, overview: &'a Overview) -> Element<'a, Message> {
-        let (title, hint) = headline(overview);
+        let (title, hint) = headline(overview, &self.config.plan);
         let mut rows = column![].spacing(8);
         if let Updates::Found(update) = &self.updates {
             rows = rows.push(settings::offer(update));
@@ -558,10 +548,22 @@ impl Window {
             return column![title, desk, rows].spacing(14).into();
         }
         let page = column![title, desk.view()].spacing(14);
-        let tip = text(tr!(
-            "Zieh einen Rechner auf die Seite, auf der er steht.",
-            "Drag a computer to the side on which it stands."
-        ));
+        let monitors = &overview.monitors;
+        let is_blocked =
+            |way: &Way| way.from.is_none() && is_inner(monitors, way.exit.edge, &way.exit.monitor);
+        // KDE only lets the own mouse out at the outermost edges.
+        let blocked = cfg!(target_os = "linux") && self.config.plan.ways().iter().any(is_blocked);
+        let tip = text(if blocked {
+            tr!(
+                "KDE lässt die Maus dieses Rechners nur am äußeren Rand hinaus, nicht zwischen zwei eigenen Bildschirmen.",
+                "KDE lets the mouse of this computer out at the outer edges only, not between two screens of its own."
+            )
+        } else {
+            tr!(
+                "Zieh jeden Bildschirm dorthin, wo er steht. Mit Umschalt bewegst du den ganzen Rechner.",
+                "Drag every screen to where it stands. Shift moves the whole computer."
+            )
+        });
         let tip = tip.size(12).color(style::colors().muted);
         page.push(tip.width(Length::Fill).center())
             .push(rows)
@@ -688,14 +690,14 @@ fn parse_address(text: &str) -> Option<SocketAddrV4> {
 }
 
 /// What is going on, and what to do next.
-fn headline(overview: &Overview) -> (String, String) {
+fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
     let emergency_key = if cfg!(windows) {
         tr!("Win+Umschalt+Esc", "Win+Shift+Esc")
     } else {
         tr!("Meta+Umschalt+Esc", "Meta+Shift+Esc")
     };
-    let name = |edge| {
-        let computer = overview.computers.iter().find(|c| c.edge == edge);
+    let name = |who| {
+        let computer = overview.computers.iter().find(|c| c.fingerprint == who);
         computer.map_or("?", |c| c.name.as_str())
     };
     if overview.stay && overview.place == Place::Home {
@@ -708,8 +710,8 @@ fn headline(overview: &Overview) -> (String, String) {
         );
     }
     match overview.place {
-        Place::Away(edge) => {
-            let name = name(edge);
+        Place::Away(who) => {
+            let name = name(who);
             return (
                 tr!("Du steuerst {name}", "You control {name}"),
                 tr!(
@@ -718,16 +720,16 @@ fn headline(overview: &Overview) -> (String, String) {
                 ),
             );
         }
-        Place::Visited(edge) => {
-            let name = name(edge);
+        Place::Visited(who) => {
+            let name = name(who);
             return (
                 tr!(
                     "{name} steuert diesen Rechner",
                     "{name} controls this computer"
                 ),
                 tr!(
-                    "Die Maus geht über denselben Rand zurück.",
-                    "The mouse goes back over the same edge."
+                    "Die Maus geht über den Rand wieder zurück.",
+                    "The mouse goes back over the edge."
                 ),
             );
         }
@@ -737,7 +739,11 @@ fn headline(overview: &Overview) -> (String, String) {
     let linked: Vec<_> = in_state(LinkState::Linked).collect();
     if let [computer] = linked[..] {
         let name = &computer.name;
+        let mut edges: Vec<_> = plan.ways();
+        edges.retain(|way| way.from.is_none() && way.to == Some(computer.fingerprint));
+        let is_single = edges.iter().all(|way| way.exit.edge == computer.edge);
         let way = match computer.edge {
+            _ if !is_single => tr!("über den Rand daneben", "over the edge next to it"),
             Edge::Left => tr!("über den linken Rand", "over the left edge"),
             Edge::Right => tr!("über den rechten Rand", "over the right edge"),
             Edge::Top => tr!("über den oberen Rand", "over the top edge"),
@@ -1062,8 +1068,8 @@ mod tests {
         }
     }
 
-    fn monitor(x: i32, y: i32, width: i32, height: i32) -> Rect {
-        Rect {
+    fn monitor(x: i32, y: i32, width: i32, height: i32) -> borderust_core::screen::Rect {
+        borderust_core::screen::Rect {
             x,
             y,
             width,
@@ -1111,9 +1117,10 @@ mod tests {
             shortcut: None,
             clipboard: true,
         };
-        let peers = vec![peer];
-        let settings = Settings::default();
-        Status::Config(Config { settings, peers })
+        Status::Config(Config {
+            peers: vec![peer],
+            ..Config::default()
+        })
     }
 
     fn away() -> Computer {
@@ -1412,6 +1419,9 @@ mod tests {
         let german = std::env::var("BORDERUST_LANGUAGE").is_ok_and(|l| l == "de");
         let peer = || PEER.to_owned();
         let one = || vec![computer(PEER, Edge::Right)];
+        let on = |place: fn(Fingerprint) -> Place, computers: Vec<Computer>| {
+            sharing(place(computers[0].fingerprint), computers)
+        };
         let three = || {
             vec![
                 computer(PEER, Edge::Right),
@@ -1475,13 +1485,7 @@ mod tests {
                 },
             ),
             ("home", "", "", Page::Main, sharing(Place::Home, one())),
-            (
-                "away",
-                "light",
-                "",
-                Page::Main,
-                sharing(Place::Away(Edge::Right), three()),
-            ),
+            ("away", "light", "", Page::Main, on(Place::Away, three())),
             (
                 "outdated",
                 "",
@@ -1496,6 +1500,7 @@ mod tests {
                 Page::Main,
                 sharing(Place::Home, vec![receiving]),
             ),
+            ("between", "", "", Page::Main, sharing(Place::Home, one())),
             ("adjust", "", "", Page::Main, sharing(Place::Home, three())),
             ("settings", "", "", Page::Settings, Status::Paused),
             ("settings-sharing", "", "", Page::Settings, Status::Paused),
@@ -1512,7 +1517,7 @@ mod tests {
                 "midnight",
                 "blue",
                 Page::Main,
-                sharing(Place::Visited(Edge::Right), three()),
+                on(Place::Visited, three()),
             ),
             ("check", "github", "", Page::Check, Status::Checked(checks)),
         ] {
@@ -1534,17 +1539,22 @@ mod tests {
                 "settings-program" => Area::Program,
                 _ => Area::Switching,
             };
+            if name == "between" {
+                let plan = &mut window.config.plan;
+                let Status::Sharing(overview) = &window.status else {
+                    unreachable!()
+                };
+                let (own, peer) = (&overview.monitors, &overview.computers[0]);
+                plan.place(None, own, Edge::Right, None);
+                let who = Some(peer.fingerprint);
+                plan.place(who, &peer.monitors, Edge::Right, Some(&own[0]));
+            }
             if name == "adjust" {
                 let Status::Sharing(overview) = &window.status else {
                     unreachable!()
                 };
                 let first = overview.computers[0].clone();
                 show(&mut window, known(&first));
-                window.config.peers[0].passage = Some(Passage {
-                    start: 0.2,
-                    end: 0.8,
-                    monitor: window.monitors()[1],
-                });
                 window.open = Some(first.fingerprint);
             }
             let view = window.view();

@@ -8,9 +8,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
     config::{Config, HoldKey},
+    identity::Fingerprint,
     keys::{Combination, Held},
-    protocol::{Button, Edge, Key},
-    screen::{Passage, Point, Screen},
+    plan::Way,
+    protocol::{Button, Key},
+    screen::{Point, Rect, Screen},
 };
 
 #[cfg(target_os = "linux")]
@@ -31,10 +33,11 @@ pub enum Step {
 /// When and how the mouse may leave this computer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Watch {
-    /// The sides on which a peer stands.
-    pub edges: Vec<Edge>,
-    /// Those that only partly lead to the peer.
-    pub passages: Vec<(Edge, Passage)>,
+    /// From this computer to its peers.
+    pub ways: Vec<Way>,
+    /// Where a shortcut puts the pointer on each peer.
+    pub peers: Vec<(Fingerprint, Point)>,
+    pub names: Vec<(Fingerprint, String)>,
     /// The keyboard goes along.
     pub keyboard: bool,
     /// How long the mouse has to push against the edge.
@@ -52,9 +55,9 @@ pub struct Watch {
 /// What a shortcut does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Brings the mouse to the peer at this side, or to the one visited last,
-    /// and back again.
-    Switch(Option<Edge>),
+    /// Brings the mouse to this peer, or to the one visited last, and back
+    /// again.
+    Switch(Option<Fingerprint>),
     /// Keeps the mouse where it is, or lets it go again.
     Stay,
 }
@@ -66,10 +69,25 @@ impl Watch {
         let last = last.map(|keys| (keys, Action::Switch(None)));
         let stay = settings.stay_key.clone().map(|keys| (keys, Action::Stay));
         let peers = config.peers.iter();
-        let peers = peers.filter_map(|p| Some((p.shortcut.clone()?, Action::Switch(Some(p.edge)))));
+        let peers =
+            peers.filter_map(|p| Some((p.shortcut.clone()?, Action::Switch(Some(p.fingerprint)))));
+        let ways = config.plan.ways();
+        let ways: Vec<_> = ways.into_iter().filter(|w| w.from.is_none()).collect();
+        // Next to this computer it comes in where the edge would bring it.
+        let arrival = |who: Fingerprint| {
+            let way = ways.iter().find(|w| w.to == Some(who));
+            let monitors = config.plan.monitors(Some(who));
+            way.map(|way| way.entrance.entry(0.5))
+                .or(monitors.first().map(Rect::center))
+        };
+        let homes = config.peers.iter().map(|p| p.fingerprint);
+        let homes = homes.filter_map(|who| Some((who, arrival(who)?)));
+        let names = config.peers.iter();
+        let names = names.map(|p| (p.fingerprint, p.name.clone()));
         Self {
-            edges: config.peers.iter().map(|p| p.edge).collect(),
-            passages: config.passages(),
+            peers: homes.collect(),
+            names: names.collect(),
+            ways,
             keyboard: settings.keyboard,
             delay: Duration::from_millis(settings.edge_delay_ms.into()),
             corner: settings.corner,
@@ -78,6 +96,20 @@ impl Watch {
             stay: false,
             shortcuts: last.into_iter().chain(stay).chain(peers).collect(),
         }
+    }
+
+    /// The peer that a shortcut means, and where the pointer appears there.
+    fn target(
+        &self,
+        wish: Option<Fingerprint>,
+        last: Option<Fingerprint>,
+    ) -> Option<(Fingerprint, Point)> {
+        let known = |who: Fingerprint| self.peers.iter().find(|(peer, _)| *peer == who);
+        let target = match wish {
+            Some(wish) => known(wish),
+            None => last.and_then(known).or(self.peers.first()),
+        };
+        target.copied()
     }
 
     /// What the shortcut that was just completed does.
@@ -95,8 +127,9 @@ pub enum CaptureEvent {
     /// desktop sees neither mouse nor keyboard, until
     /// [`DeviceCommand::Release`].
     Crossed {
-        edge: Edge,
-        position: f32,
+        to: Fingerprint,
+        /// Where it appears there.
+        at: Point,
     },
     Motion {
         dx: f32,
