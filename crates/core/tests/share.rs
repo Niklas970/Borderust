@@ -146,7 +146,7 @@ impl Computer {
                     _ => {}
                 }
                 if *config != before {
-                    let _ = orders.send(Order::Configure(config.clone()));
+                    let _ = orders.send(Order::Configure(config.clone().into()));
                 }
                 let _ = events_in.send(event);
             }
@@ -205,7 +205,9 @@ impl Computer {
     fn change(&self, change: impl FnOnce(&mut Config)) {
         let mut config = self.config.lock().unwrap();
         change(&mut config);
-        self.orders.send(Order::Configure(config.clone())).unwrap();
+        self.orders
+            .send(Order::Configure(config.clone().into()))
+            .unwrap();
     }
 
     fn peer(&self, number: usize) -> Fingerprint {

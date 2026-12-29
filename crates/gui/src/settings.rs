@@ -3,7 +3,8 @@
 use std::fmt;
 
 use borderust_core::{
-    config::{HoldKey, Language, Settings, Shortcut},
+    config::{HoldKey, Language, Settings, Shortcut, Typing},
+    device,
     keys::Combination,
     lang,
     session::Command,
@@ -71,7 +72,7 @@ pub fn view(window: &Window) -> Element<'_, Message> {
     let settings = &window.config.settings;
     let content = match window.area {
         Area::Switching => switching(window),
-        Area::Sharing => sharing(settings),
+        Area::Sharing => sharing(window),
         Area::Looks => looks(settings),
         Area::Program => column![updates(window), program(window)].spacing(14).into(),
     };
@@ -96,13 +97,13 @@ pub fn view(window: &Window) -> Element<'_, Message> {
 fn change(settings: &Settings, change: impl FnOnce(&mut Settings)) -> Message {
     let mut settings = settings.clone();
     change(&mut settings);
-    Message::Send(Command::Settings(settings))
+    Message::Send(Command::Settings(settings.into()))
 }
 
 fn draft(settings: &Settings, change: impl FnOnce(&mut Settings)) -> Message {
     let mut settings = settings.clone();
     change(&mut settings);
-    Message::Draft(settings)
+    Message::Draft(settings.into())
 }
 
 /// A switch with its explanation.
@@ -375,29 +376,62 @@ fn switching(window: &Window) -> Element<'_, Message> {
     card(body)
 }
 
-fn sharing(settings: &Settings) -> Element<'_, Message> {
-    let mut body = column![
-        switch(
-            tr!("Tastatur", "Keyboard"),
+fn sharing(window: &Window) -> Element<'_, Message> {
+    let settings = &window.config.settings;
+    let place = |value, label: String| Choice { value, label };
+    let mut places = vec![place(
+        Typing::Mouse,
+        tr!("Wo die Maus ist", "Where the mouse is"),
+    )];
+    if device::SPLITS {
+        let last = tr!("Wo ich zuletzt klicke", "Where I clicked last");
+        places.push(place(Typing::Click, last));
+    }
+    places.push(place(Typing::Here, tr!("Immer hier", "Always here")));
+    if device::SPLITS {
+        places.extend(window.config.peers.iter().map(|peer| {
+            let name = &peer.name;
+            let label = tr!("Immer auf {name}", "Always on {name}");
+            place(Typing::On(peer.fingerprint), label)
+        }));
+    }
+    let mut body = column![list(
+        tr!("Tastatur schreibt", "Keyboard types"),
+        if device::SPLITS {
+            String::new()
+        } else {
             tr!(
-                "Schreibt dort, wo die Maus ist.",
-                "Types where the mouse is."
+                "Linux gibt die Tastatur nur zusammen mit der Maus her.",
+                "Linux only hands out the keyboard together with the mouse."
+            )
+        },
+        places,
+        &settings.typing,
+        |typing| change(settings, |s| s.typing = typing),
+    )];
+    if device::SPLITS {
+        body = body.push(shortcut(
+            window,
+            Shortcut::Typing,
+            tr!("Tastatur wechseln", "Switch the keyboard"),
+            tr!(
+                "Schickt sie auf den anderen Rechner und zurück, die Maus bleibt.",
+                "Sends it to the other computer and back, the mouse stays."
             ),
-            settings.keyboard,
-            |on| change(settings, |s| s.keyboard = on),
-        ),
-        switch(
-            tr!("Zwischenablage", "Clipboard"),
-            tr!(
-                "Kopierte Texte und Bilder gehen mit der Maus mit, Passwörter aus \
+            settings.typing_key.as_ref(),
+        ));
+    }
+    body = body.push(switch(
+        tr!("Zwischenablage", "Clipboard"),
+        tr!(
+            "Kopierte Texte und Bilder gehen mit der Maus mit, Passwörter aus \
                  Passwort-Managern nicht.",
-                "Copied texts and pictures go along with the mouse, passwords from \
+            "Copied texts and pictures go along with the mouse, passwords from \
                  password managers do not."
-            ),
-            settings.clipboard,
-            |on| change(settings, |s| s.clipboard = on),
         ),
-    ];
+        settings.clipboard,
+        |on| change(settings, |s| s.clipboard = on),
+    ));
     if settings.clipboard {
         body = body.push(switch(
             tr!("Kopierte Dateien", "Copied files"),

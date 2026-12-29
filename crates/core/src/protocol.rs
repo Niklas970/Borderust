@@ -18,7 +18,7 @@ use crate::{
 /// Raised on every incompatible change to the types in this module. Computers
 /// with different versions still have to understand [`Message::Hello`] and
 /// [`Message::Update`], so both keep their form and their place.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -97,7 +97,7 @@ pub enum Message {
         at: Point,
     },
     /// The visiting side ends the visit, or the visited side refuses it. Every
-    /// held key and button is released.
+    /// held button is released.
     Leave {
         turn: u32,
     },
@@ -144,6 +144,11 @@ pub enum Message {
     /// Where the mouse of the sender leaves the receiver, back home or to
     /// another computer.
     Exits(Vec<Side>),
+    /// Whether the keyboard of the sender types on the receiver. When it
+    /// stops, every held key is released.
+    Typing {
+        on: bool,
+    },
 }
 
 /// A [`Plan`] on its way. Computers always have a name here.

@@ -61,7 +61,7 @@ async fn two_computers_pair() {
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let ports = [free_port(), free_port()];
     let [mut a, mut b] = [0, 1].map(|i| start(dirs[i].path(), ports[i]));
-    assert_eq!(next(&mut a).await, Status::Config(Config::default()));
+    assert_eq!(next(&mut a).await, Status::Config(Box::default()));
     assert_eq!(next(&mut a).await, Status::Searching);
     let address = format!("127.0.0.1:{}", ports[1]).parse().unwrap();
     let pair_again = Command::Pair {
@@ -91,7 +91,7 @@ async fn settings_are_kept() {
         corner: 20,
         ..Settings::default()
     };
-    let change = Command::Settings(settings.clone());
+    let change = Command::Settings(settings.clone().into());
     session.commands.send(change).unwrap();
     loop {
         if let Status::Config(config) = next(&mut session).await

@@ -39,7 +39,7 @@ Stand Dezember 2026.
 ## Was Borderust kann
 
 - **Über den Rand schieben.** Die Maus wechselt an der Seite, an der der andere Bildschirm steht: links, rechts, oben oder unten. Klicks und Scrollen gehen mit.
-- **Die Tastatur kommt mit.** Sie schreibt dort, wo die Maus ist.
+- **Die Tastatur kommt mit, oder bleibt.** Sie schreibt dort, wo die Maus ist. Unter Windows folgt sie auf Wunsch dem letzten Klick oder bleibt auf einem Rechner, und ein Tastenkürzel schickt sie hin und her. So tippst du auf dem einen Rechner, während die Maus auf dem anderen ist.
 - **Gemeinsame Zwischenablage.** Kopierte Texte, Bilder und Dateien gehen mit der Maus mit, auf Wunsch nur bei einzelnen Rechnern. Was ein Passwort-Manager als geheim markiert, bleibt da, wo es ist.
 - **Dateien direkt senden.** Such Dateien aus, und sie landen im Download-Ordner des anderen Rechners. Ein Kopieren und Einfügen ist nicht nötig.
 - **Frei anordnen.** Im Fenster ziehst du jeden einzelnen Bildschirm dorthin, wo er steht, mit Umschalt den ganzen Rechner. Ein Bildschirm darf auch zwischen zwei Bildschirmen eines anderen Rechners stehen, und mehrere Rechner dürfen eine Reihe bilden.
@@ -111,6 +111,7 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 - Unter KDE verlässt die eigene Maus den Rechner nur an den Außenrändern, nicht zwischen zwei seiner eigenen Bildschirme. Eine Maus, die von einem anderen Rechner kommt, kann das auch dort.
 - Fenster mit Administratorrechten und der Anmeldebildschirm von Windows lassen sich nicht steuern.
 - Ohne angeschlossene Maus kann der Zeiger unter Windows unsichtbar sein.
+- Eine Tastatur am Linux-Rechner geht immer mit der Maus mit oder bleibt dort, weil der Desktop nur beide zusammen hergibt.
 - Andere Linux-Desktops als KDE sind nicht getestet.
 - Kopierte Dateien: zusammen bis 16 GB, ohne Umstellung 1 GB. Verknüpfungen in Ordnern bleiben außen vor.
 - Passwörter erkennt Borderust nur, wenn der Passwort-Manager sie markiert. Das tut zum Beispiel KeePassXC, Browser-Erweiterungen meist nicht. Selbst markierter Text wird normal geteilt.

@@ -9,6 +9,7 @@ use std::{
 use borderust_core::{
     VERSION, autostart,
     config::{Config, Feel, Settings, Shortcut},
+    device,
     device::Step,
     engine::Place,
     files,
@@ -102,7 +103,7 @@ pub enum Message {
     /// Of the settings.
     Area(Area),
     /// Shows a value while it is still changing.
-    Draft(Settings),
+    Draft(Box<Settings>),
     /// Keeps what is shown.
     Save,
     /// The same for the mouse on one computer.
@@ -167,7 +168,7 @@ impl Window {
         match message {
             Message::Status(Status::Config(config)) => {
                 style::set(&config.settings.look, &config.settings.accent);
-                self.config = config;
+                self.config = *config;
             }
             Message::Status(Status::Checked(checks)) => self.checks = Some(checks),
             Message::Status(Status::UpdateWanted) => {
@@ -199,8 +200,8 @@ impl Window {
                 self.area = area;
                 self.recording = None;
             }
-            Message::Draft(settings) => self.config.settings = settings,
-            Message::Save => self.send(Command::Settings(self.config.settings.clone())),
+            Message::Draft(settings) => self.config.settings = *settings,
+            Message::Save => self.send(Command::Settings(self.config.settings.clone().into())),
             Message::DraftFeel(who, feel) => {
                 if let Some(peer) = self.config.peer_mut(who) {
                     peer.feel = feel;
@@ -700,13 +701,26 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
         let computer = overview.computers.iter().find(|c| c.fingerprint == who);
         computer.map_or("?", |c| c.name.as_str())
     };
+    let typing = overview.typing_elsewhere().filter(|_| device::SPLITS);
+    let typing = typing.map(|computer| match computer {
+        Some(Computer { name, .. }) => tr!(
+            "Du tippst auf {name}. {emergency_key} holt die Tastatur zurück.",
+            "You type on {name}. {emergency_key} brings the keyboard back."
+        ),
+        None => tr!(
+            "Du tippst auf diesem Rechner.",
+            "You type on this computer."
+        ),
+    });
     if overview.stay && overview.place == Place::Home {
         return (
             tr!("Maus bleibt hier", "Mouse stays here"),
-            tr!(
-                "Das Tastenkürzel zum Festhalten gibt sie wieder frei.",
-                "The shortcut for keeping it lets it go again."
-            ),
+            typing.unwrap_or_else(|| {
+                tr!(
+                    "Das Tastenkürzel zum Festhalten gibt sie wieder frei.",
+                    "The shortcut for keeping it lets it go again."
+                )
+            }),
         );
     }
     match overview.place {
@@ -714,10 +728,12 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
             let name = name(who);
             return (
                 tr!("Du steuerst {name}", "You control {name}"),
-                tr!(
-                    "{emergency_key} holt die Maus sofort zurück.",
-                    "{emergency_key} brings the mouse back at once."
-                ),
+                typing.unwrap_or_else(|| {
+                    tr!(
+                        "{emergency_key} holt die Maus sofort zurück.",
+                        "{emergency_key} brings the mouse back at once."
+                    )
+                }),
             );
         }
         Place::Visited(who) => {
@@ -727,10 +743,12 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
                     "{name} steuert diesen Rechner",
                     "{name} controls this computer"
                 ),
-                tr!(
-                    "Die Maus geht über den Rand wieder zurück.",
-                    "The mouse goes back over the edge."
-                ),
+                typing.unwrap_or_else(|| {
+                    tr!(
+                        "Die Maus geht über den Rand wieder zurück.",
+                        "The mouse goes back over the edge."
+                    )
+                }),
             );
         }
         Place::Home => {}
@@ -751,10 +769,12 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
         };
         return (
             tr!("Verbunden mit {name}", "Connected to {name}"),
-            tr!(
-                "Schieb die Maus {way}, um zu wechseln.",
-                "Move the mouse {way} to switch."
-            ),
+            typing.unwrap_or_else(|| {
+                tr!(
+                    "Schieb die Maus {way}, um zu wechseln.",
+                    "Move the mouse {way} to switch."
+                )
+            }),
         );
     }
     if !linked.is_empty() {
@@ -764,10 +784,12 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
                 "Verbunden mit {count} Rechnern",
                 "Connected to {count} computers"
             ),
-            tr!(
-                "Schieb die Maus über einen Rand, um zu wechseln.",
-                "Move the mouse over an edge to switch."
-            ),
+            typing.unwrap_or_else(|| {
+                tr!(
+                    "Schieb die Maus über einen Rand, um zu wechseln.",
+                    "Move the mouse over an edge to switch."
+                )
+            }),
         );
     }
     if let Some(computer) = in_state(LinkState::Outdated).next() {
@@ -1099,6 +1121,10 @@ mod tests {
         Status::Sharing(Overview {
             monitors: vec![monitor(0, 0, 2560, 1440), monitor(2560, 200, 1920, 1080)],
             place,
+            typing: match place {
+                Place::Away(who) => Some(who),
+                _ => None,
+            },
             computers,
             stay: false,
         })
@@ -1117,10 +1143,10 @@ mod tests {
             shortcut: None,
             clipboard: true,
         };
-        Status::Config(Config {
+        Status::Config(Box::new(Config {
             peers: vec![peer],
             ..Config::default()
-        })
+        }))
     }
 
     fn away() -> Computer {
@@ -1530,7 +1556,7 @@ mod tests {
             let mut config = Config::default();
             config.settings.look = look.into();
             config.settings.accent = accent.into();
-            show(&mut window, Status::Config(config));
+            show(&mut window, Status::Config(config.into()));
             show(&mut window, status);
             window.page = page;
             window.area = match name {

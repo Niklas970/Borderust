@@ -82,6 +82,8 @@ pub enum Shortcut {
     Peer(Fingerprint),
     /// Keeps the mouse where it is, until it is pressed again.
     Stay,
+    /// Sends the keyboard to another computer than the mouse, and back again.
+    Typing,
 }
 
 impl Default for Feel {
@@ -106,6 +108,21 @@ pub enum HoldKey {
     Meta,
 }
 
+/// Where the keyboard of this computer types.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Typing {
+    /// Where the mouse is.
+    #[default]
+    Mouse,
+    /// Where the mouse clicked last.
+    Click,
+    /// Always here.
+    Here,
+    /// Always there, as long as it is connected.
+    #[serde(with = "as_text")]
+    On(Fingerprint),
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
     /// Like the system.
@@ -118,8 +135,7 @@ pub enum Language {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// The keyboard goes where the mouse is.
-    pub keyboard: bool,
+    pub typing: Typing,
     pub clipboard: bool,
     /// Copied files travel with the clipboard.
     pub files: bool,
@@ -141,6 +157,9 @@ pub struct Settings {
     /// Keeps the mouse where it is, until it is pressed again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stay_key: Option<Combination>,
+    /// Sends the keyboard to another computer than the mouse, and back again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typing_key: Option<Combination>,
     pub lock_together: bool,
     /// Working on one computer keeps the others awake.
     pub keep_awake: bool,
@@ -161,7 +180,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            keyboard: true,
+            typing: Typing::Mouse,
             clipboard: true,
             files: true,
             largest_copy: 1024,
@@ -171,6 +190,7 @@ impl Default for Settings {
             fullscreen_lock: true,
             switch_key: None,
             stay_key: None,
+            typing_key: None,
             lock_together: false,
             keep_awake: true,
             dim: 0,
@@ -216,6 +236,22 @@ impl Config {
             #[serde(default)]
             settings: Feel,
         }
+        /// Up to 0.2 the keyboard went along or stayed here.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Older {
+            settings: Keyboard,
+        }
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Keyboard {
+            keyboard: bool,
+        }
+        impl Default for Keyboard {
+            fn default() -> Self {
+                Self { keyboard: true }
+            }
+        }
 
         let mut config: Self = toml::from_str(text)?;
         let old = toml::from_str::<Old>(text)?.settings;
@@ -225,6 +261,9 @@ impl Config {
             for peer in &mut config.peers {
                 peer.feel = old;
             }
+        }
+        if !toml::from_str::<Older>(text)?.settings.keyboard {
+            config.settings.typing = Typing::Here;
         }
         Ok(config)
     }
@@ -262,6 +301,9 @@ impl Config {
     pub fn remove(&mut self, who: Fingerprint) {
         self.peers.retain(|p| p.fingerprint != who);
         self.plan.forget(Some(who));
+        if self.settings.typing == Typing::On(who) {
+            self.settings.typing = Typing::Mouse;
+        }
     }
 
     /// Learns which monitors a computer has. A new one gets its place now.
@@ -355,6 +397,7 @@ impl Config {
         let others = [
             (Shortcut::Last, &mut self.settings.switch_key),
             (Shortcut::Stay, &mut self.settings.stay_key),
+            (Shortcut::Typing, &mut self.settings.typing_key),
         ];
         for (place, shortcut) in peers.chain(others) {
             if place == which {
@@ -509,6 +552,22 @@ mod tests {
         config.set_shortcut(Shortcut::Stay, keys.clone());
         assert_eq!(config.settings.stay_key, keys);
         assert_eq!(config.peers[0].shortcut, None);
+    }
+
+    #[test]
+    fn the_keyboard_keeps_its_place() {
+        let read = |text: &str| Config::read(text).unwrap().settings.typing;
+        assert_eq!(read(""), Typing::Mouse);
+        assert_eq!(read("[settings]\nkeyboard = true"), Typing::Mouse);
+        assert_eq!(read("[settings]\nkeyboard = false"), Typing::Here);
+
+        let mut config = Config::default();
+        config.add(peer("b", Edge::Left));
+        let who = config.peers[0].fingerprint;
+        config.settings.typing = Typing::On(who);
+        assert_eq!(read(&toml::to_string(&config).unwrap()), Typing::On(who));
+        config.remove(who);
+        assert_eq!(config.settings.typing, Typing::Mouse);
     }
 
     #[test]
