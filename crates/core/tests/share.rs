@@ -352,6 +352,28 @@ async fn a_dead_peer_gives_the_mouse_back() {
     assert_eq!(overview.computers[0].state, LinkState::Waiting);
 }
 
+/// Otherwise the pointer jumps each time it touches the edge.
+#[tokio::test]
+async fn nothing_is_watched_where_nobody_is_there() {
+    async fn watches(computer: &mut Computer, count: usize) {
+        loop {
+            let command = timeout(Duration::from_secs(5), computer.commands.recv());
+            if let Some(DeviceCommand::Watch(watch)) = command.await.expect("no change")
+                && (watch.ways.len(), watch.peers.len()) == (count, count)
+            {
+                return;
+            }
+        }
+    }
+    let (id_a, id_b) = (identity(), identity());
+    let mut a = Computer::start(&id_a, &[(&id_b, Edge::Bottom)]);
+    let b = Computer::start(&id_b, &[(&id_a, Edge::Top)]);
+    join(&a, &b).await;
+    watches(&mut a, 1).await;
+    b.port.close().await;
+    watches(&mut a, 0).await;
+}
+
 #[tokio::test]
 async fn sharing_ends_without_a_mouse() {
     let id = identity();
