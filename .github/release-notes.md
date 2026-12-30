@@ -1,22 +1,25 @@
-## What's new in 0.2.0
+## What's new in 0.3.0
 
 **New**
 
-- **Copy folders and large files** from one computer to the other.
-- **More control over the switch:** only while a key is held, a separate edge for each screen, and shortcuts you choose freely.
-- **Settings per computer**, a larger screen plan, and the whole window works with the keyboard.
-- **Dim the screens without the mouse** and hide the pointer on Windows.
-- **Keep the other computers awake** while you work.
-- **Tray:** shows the state and pauses Borderust.
-- **Update both computers** with one click, once both run 0.2.0.
-- **"One moment …" shows the steps** and says what helps when one takes too long. "Copy diagnosis" collects what a bug report needs.
+- **Arrange screens freely** by drag and drop, each one on its own. A screen can stand between two screens of another computer, several computers can stand in a row, and all of them share one plan.
+- **Choose where the keyboard types** (on Windows): where the mouse is, where you clicked last, always here or always on one computer. A shortcut sends only the keyboard back and forth. After "Where I clicked last", using the touchpad or touchscreen of the other computer fetches the keyboard, too.
+- **Send files directly** to the downloads folder of the other computer.
+- **Keep the mouse** on its computer with a shortcut.
+- **A ring shows** where the mouse arrives.
+- **Per computer:** switch off the clipboard, or swap keys such as Alt and Meta.
+- **Passwords stay private:** what a password manager marks as secret is not sent.
+- **Update both computers** also works when their versions do not match, from this version on.
+- **The self-test helps with the firewall** on Windows and Linux.
 
 **Fixed**
 
-- **Stuck key on KDE:** the other computer could repeat the first key over and over.
-- **Security:** a single D-Bus message could cut Borderust off from the tray and from KDE's prompts (RUSTSEC-2026-0724).
+- **Jumping pointer:** the mouse no longer jumps to the middle of the screen when the other computer is off.
+- **Swapped mouse buttons on Windows:** clicks from the other computer arrive correctly.
+- **After standby** the computers connect again at once.
+- **Security:** a single D-Bus message could cut Borderust off from the desktop on Linux or use up its memory (RUSTSEC-2026-0740).
 
-**Update:** right in the settings of Borderust, on **both** computers. 0.2.0 cannot connect to 0.1.x. Version 0.1.0 cannot update itself, so please install by hand once.
+**Update:** right in the settings of Borderust, on **both** computers. 0.3.0 cannot connect to 0.2.0.
 
 ## Installation
 
@@ -31,25 +34,28 @@ Both computers need the same version. A guide is in the [README](https://github.
 <details>
 <summary><b>Deutsch</b> (zum Aufklappen)</summary>
 
-## Neu in 0.2.0
+## Neu in 0.3.0
 
 **Neu**
 
-- **Ordner und große Dateien kopieren** von einem Rechner zum anderen.
-- **Mehr Kontrolle beim Wechsel:** nur mit gedrückter Taste, ein eigener Rand je Bildschirm und frei wählbare Tastenkürzel.
-- **Einstellungen je Rechner**, ein größerer Bildschirmplan, und das ganze Fenster lässt sich mit der Tastatur bedienen.
-- **Bildschirme ohne Maus abdunkeln** und den Zeiger unter Windows verstecken.
-- **Andere Rechner wach halten**, solange du arbeitest.
-- **Tray:** zeigt den Zustand und pausiert Borderust.
-- **Beide Rechner aktualisieren** mit einem Klick, sobald auf beiden 0.2.0 läuft.
-- **„Einen Moment …“ zeigt die Schritte** und sagt, was hilft, wenn einer zu lange dauert. „Diagnose kopieren“ sammelt, was in eine Fehlermeldung gehört.
+- **Bildschirme frei anordnen** per Drag & Drop, jeden für sich. Ein Bildschirm darf zwischen zwei Bildschirmen eines anderen Rechners stehen, mehrere Rechner dürfen eine Reihe bilden, und alle nutzen denselben Plan.
+- **Wähle, wo die Tastatur schreibt** (unter Windows): wo die Maus ist, wo du zuletzt klickst, immer hier oder immer auf einem Rechner. Ein Tastenkürzel schickt nur die Tastatur hin und her. Mit „Wo ich zuletzt klicke“ holt auch das Touchpad oder der Touchscreen des anderen Rechners die Tastatur.
+- **Dateien direkt senden** in den Download-Ordner des anderen Rechners.
+- **Maus festhalten:** Ein Tastenkürzel hält sie auf ihrem Rechner.
+- **Ein Ring zeigt**, wo die Maus ankommt.
+- **Je Rechner:** Zwischenablage abschalten oder Tasten wie Alt und Meta tauschen.
+- **Passwörter bleiben privat:** Was ein Passwort-Manager als geheim markiert, wird nicht mitgeschickt.
+- **Beide Rechner aktualisieren** klappt ab dieser Version auch, wenn die Versionen nicht zusammenpassen.
+- **Der Selbsttest hilft bei der Firewall** unter Windows und Linux.
 
 **Behoben**
 
-- **Hängende Taste unter KDE:** Der andere Rechner konnte die erste Taste endlos wiederholen.
-- **Sicherheit:** Eine einzelne D-Bus-Nachricht konnte Borderust vom Tray und von den KDE-Abfragen trennen (RUSTSEC-2026-0724).
+- **Springender Zeiger:** Die Maus springt nicht mehr in die Bildschirmmitte, wenn der andere Rechner aus ist.
+- **Vertauschte Maustasten unter Windows:** Klicks vom anderen Rechner kommen richtig an.
+- **Nach dem Standby** verbinden sich die Rechner sofort wieder.
+- **Sicherheit:** Eine einzelne D-Bus-Nachricht konnte Borderust unter Linux vom Desktop trennen oder viel Speicher belegen lassen (RUSTSEC-2026-0740).
 
-**Update:** direkt in den Einstellungen von Borderust, auf **beiden** Rechnern. 0.2.0 kann sich nicht mit 0.1.x verbinden. Version 0.1.0 kann sich nicht selbst aktualisieren, installiere bitte einmal von Hand.
+**Update:** direkt in den Einstellungen von Borderust, auf **beiden** Rechnern. 0.3.0 kann sich nicht mit 0.2.0 verbinden.
 
 ## Installation (DE)
 
