@@ -18,7 +18,7 @@ use crate::{
 /// Raised on every incompatible change to the types in this module. Computers
 /// with different versions still have to understand [`Message::Hello`] and
 /// [`Message::Update`], so both keep their form and their place.
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 11;
 
 /// Upper bound for one encoded message, so a peer cannot make us allocate
 /// arbitrary amounts of memory.
@@ -149,6 +149,8 @@ pub enum Message {
     Typing {
         on: bool,
     },
+    /// Somebody clicked on the sender with its own mouse or touched it.
+    Clicked,
 }
 
 /// A [`Plan`] on its way. Computers always have a name here.

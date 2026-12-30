@@ -44,6 +44,8 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 /// Smaller transfers are over before anyone could read about them.
 const WORTH_SHOWING: u64 = 16 << 20;
 const LATENCY_INTERVAL: Duration = Duration::from_secs(2);
+/// The desktop tells a little later about what this program did itself.
+const ECHO: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
@@ -185,6 +187,8 @@ pub struct Tools {
     pub locked: UnboundedReceiver<()>,
     /// Whether somebody uses this computer.
     pub active: watch::Receiver<bool>,
+    /// Changes when somebody uses this computer after a pause.
+    pub touched: watch::Receiver<()>,
     /// How dark the screens of this computer are, in percent.
     pub dim: watch::Sender<u8>,
     /// Somebody uses this computer although it is dark.
@@ -384,6 +388,8 @@ struct Share<W> {
     /// The last use of the mouse that came through the capture. While it is
     /// away, the desktop may not count it.
     used: Option<Instant>,
+    /// When another computer last did something here.
+    imitated: Option<Instant>,
     /// When the others last heard that somebody uses this computer.
     told_active: Option<Instant>,
 }
@@ -406,6 +412,8 @@ pub async fn run(
     let mut locked = std::mem::replace(&mut tools.locked, nothing);
     let (_, nothing) = unbounded_channel();
     let mut used = std::mem::replace(&mut tools.used, nothing);
+    let mut touched = tools.touched.clone();
+    touched.mark_unchanged();
     let mut share = Share {
         own,
         engine: Engine::new(mouse.screen),
@@ -420,6 +428,7 @@ pub async fn run(
         last: None,
         elsewhere: false,
         used: None,
+        imitated: None,
         told_active: None,
     };
     share.configure(config).await;
@@ -474,6 +483,7 @@ pub async fn run(
             Some(()) = used.recv(), if share.engine.place() == Place::Home => {
                 share.elsewhere = false;
             }
+            Ok(()) = touched.changed() => share.touched().await,
             Some(()) = locked.recv() => {
                 if share.config.settings.lock_together {
                     share.send_all(&Message::Lock).await;
@@ -510,6 +520,7 @@ impl<W: FnMut(Event)> Share<W> {
                     if let Some(at) = arrives {
                         (self.watcher)(Event::Shown(at));
                     }
+                    self.imitated = Some(Instant::now());
                     let _ = self.commands.send(command);
                 }
                 Output::Send(who, message) => {
@@ -523,6 +534,14 @@ impl<W: FnMut(Event)> Share<W> {
                     }
                 }
             }
+        }
+    }
+
+    /// Somebody did something here, maybe from another computer.
+    async fn touched(&mut self) {
+        let echo = self.imitated.is_some_and(|at| at.elapsed() < ECHO);
+        if self.engine.is_alone() && !echo {
+            self.handle(Input::Capture(CaptureEvent::Clicked)).await;
         }
     }
 

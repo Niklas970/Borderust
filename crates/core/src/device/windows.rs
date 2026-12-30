@@ -362,10 +362,12 @@ unsafe extern "system" fn on_mouse(code: i32, kind: WPARAM, data: LPARAM) -> LRE
     {
         // SAFETY: for HC_ACTION, `data` points to this structure.
         let info = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
-        if !is_imitated(info.flags & LLMHF_INJECTED != 0, info.dwExtraInfo)
-            && hook.mouse(kind as u32, info)
-        {
-            return 1;
+        if !is_imitated(info.flags & LLMHF_INJECTED != 0, info.dwExtraInfo) {
+            if hook.mouse(kind as u32, info) {
+                return 1;
+            }
+        } else if is_touch(info.dwExtraInfo) && kind as u32 == WM_LBUTTONDOWN {
+            let _ = hook.events.send(CaptureEvent::Clicked);
         }
     }
     // SAFETY: passes the unchanged arguments on, as required.
@@ -390,6 +392,11 @@ unsafe extern "system" fn on_key(code: i32, kind: WPARAM, data: LPARAM) -> LRESU
 /// mark theirs, because nobody touches a real mouse there.
 fn is_imitated(injected: bool, mark: usize) -> bool {
     injected && !(cfg!(test) && mark == TEST_MARK)
+}
+
+/// Windows itself imitates a mouse for touchscreens and pens, and marks that.
+fn is_touch(mark: usize) -> bool {
+    mark & 0xffff_ff00 == 0xff51_5700
 }
 
 fn is_fullscreen() -> bool {
@@ -488,7 +495,7 @@ impl Hook {
         if let Some((button, pressed)) = button_event(kind, detail) {
             if captured {
                 let _ = self.events.send(CaptureEvent::Button { button, pressed });
-            } else if pressed && self.shared.watch().keyboard == Keyboard::Away {
+            } else if pressed {
                 let _ = self.events.send(CaptureEvent::Clicked);
             }
             let bit = 1 << button as u8;

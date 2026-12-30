@@ -43,7 +43,7 @@ use crate::{
     selftest::{self, Check, Facts},
     share::{self, Event, Order, Overview, Tools},
     tls::Trust,
-    tr, transfer, wake,
+    touched, tr, transfer, wake,
 };
 
 pub const DEFAULT_PORT: u16 = 24850;
@@ -495,6 +495,7 @@ impl Job<'_> {
             clipboard: clipboard.ok(),
             locked: lock::watch(),
             active: awake::active(),
+            touched: touched::touched(),
             keep_awake: awake::keeper(),
             folder: self.folders.received.clone(),
             downloads: self.folders.downloads.clone(),

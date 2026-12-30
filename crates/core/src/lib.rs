@@ -30,6 +30,7 @@ pub mod selftest;
 pub mod session;
 pub mod share;
 pub mod tls;
+pub mod touched;
 pub mod transfer;
 pub mod update;
 pub mod wake;
