@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+PackageIdentifier: Niklas970.Borderust
+PackageVersion: @VERSION@
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  # The setup ends a running Borderust. This starts it again.
+  Upgrade: /UPDATE
+UpgradeBehavior: install
+ProductCode: Borderust
+ReleaseDate: @DATE@
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Niklas970/Borderust/releases/download/v@VERSION@/Borderust_@VERSION@_x64-setup.exe
+    InstallerSha256: @SETUP@
+ManifestType: installer
+ManifestVersion: 1.12.0

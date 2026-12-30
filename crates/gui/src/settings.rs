@@ -9,7 +9,7 @@ use borderust_core::{
     lang,
     session::Command,
     tr,
-    update::Update,
+    update::{Update, is_packaged},
 };
 use iced::{
     Alignment, Element, Length,
@@ -548,7 +548,7 @@ fn program(window: &Window) -> Element<'_, Message> {
             window.autostart,
             Message::Autostart,
         ),
-        switch(
+        (!is_packaged()).then(|| switch(
             tr!("Testversionen anbieten", "Offer test versions"),
             tr!(
                 "Neuer, aber weniger erprobt. Beide Rechner brauchen dieselbe Version.",
@@ -556,7 +556,7 @@ fn program(window: &Window) -> Element<'_, Message> {
             ),
             settings.test_versions,
             |on| change(settings, |s| s.test_versions = on),
-        ),
+        )),
         row![
             described(
                 tr!("Selbsttest", "Self-test"),
@@ -608,17 +608,26 @@ fn updates(window: &Window) -> Element<'_, Message> {
 pub fn offer(update: &Update) -> Element<'_, Message> {
     let c = style::colors();
     let version = &update.version;
-    let install = button(text(tr!("Installieren", "Install")).size(12).font(BOLD))
-        .style(style::primary)
-        .padding([5, 10]);
-    let install = focus::press(install, Message::Install(update.clone()));
-    let line = row![
-        described(
-            tr!("Version {version} ist da", "Version {version} is here"),
-            String::new()
-        ),
-        install
-    ];
+    let install = || {
+        let install = button(text(tr!("Installieren", "Install")).size(12).font(BOLD))
+            .style(style::primary)
+            .padding([5, 10]);
+        focus::press(install, Message::Install(update.clone()))
+    };
+    let (hint, install) = if is_packaged() {
+        let hint = tr!(
+            "Du bekommst sie mit den Updates deines Systems.",
+            "You get it with the updates of your system."
+        );
+        (hint, None)
+    } else {
+        (String::new(), Some(install()))
+    };
+    let line = row![described(
+        tr!("Version {version} ist da", "Version {version} is here"),
+        hint
+    )]
+    .push(install);
     container(line.align_y(Alignment::Center))
         .padding([8, 12])
         .style(style::framed(c.card, c.accent))

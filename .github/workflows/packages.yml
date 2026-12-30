@@ -1,0 +1,147 @@
+name: Packages
+
+# Writes the packages for the AUR and for winget from a published release,
+# tries them out and sends them in. "Release" calls this at its end. By hand it
+# takes any release. Pull requests only try them out, with the latest release.
+# Sending in needs the secrets from packaging/README.md. Without them the
+# files are attached to the run.
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    secrets:
+      AUR_SSH_KEY:
+        required: false
+      WINGET_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version, e.g. 0.4.0
+        required: true
+  pull_request:
+    paths:
+      - packaging/**
+      - .github/workflows/packages.yml
+
+permissions:
+  contents: read
+
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          VERSION=${VERSION:-$(gh release view --json tagName --jq '.tagName[1:]')}
+          packaging/build.sh "$VERSION" packages
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: packages
+
+  aur:
+    needs: files
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      VERSION: ${{ needs.files.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+      - name: Build and install
+        run: |
+          pacman -Syu --noconfirm --needed git openssh namcap
+          useradd --create-home builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          cp -r aur /home/builder/build
+          chown -R builder /home/builder/build
+          cd /home/builder/build
+          runuser -u builder -- makepkg --syncdeps --install --noconfirm
+          runuser -u builder -- makepkg --printsrcinfo > "$GITHUB_WORKSPACE/aur/.SRCINFO"
+          namcap PKGBUILD ./*.pkg.tar.zst
+          [ "$(borderust --version)" = "borderust $VERSION" ]
+      - name: Send in
+        if: github.event_name != 'pull_request'
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+          # Shown on the first page of aur.archlinux.org.
+          HOST_KEY: SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4
+        run: |
+          if [ -z "$AUR_SSH_KEY" ]; then
+            echo "::notice::Not sent to the AUR: secret AUR_SSH_KEY missing"
+            exit 0
+          fi
+          key=$(mktemp)
+          hosts=$(mktemp)
+          echo "$AUR_SSH_KEY" > "$key"
+          ssh-keyscan -t ed25519 aur.archlinux.org > "$hosts"
+          ssh-keygen -lf "$hosts" | grep -qF "$HOST_KEY"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$hosts"
+          # Still empty before the first version.
+          git clone ssh://aur@aur.archlinux.org/borderust-bin.git sent
+          cp aur/PKGBUILD aur/.SRCINFO aur/*.desktop sent
+          cd sent
+          git add --all
+          git diff --cached --quiet && exit 0
+          git -c user.name=Niklas970 -c user.email=Niklas970@users.noreply.github.com \
+            commit --message "Version $VERSION"
+          git push origin HEAD:master
+
+  winget:
+    needs: files
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.files.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+      - name: Check the files
+        run: |
+          winget settings --enable LocalManifestFiles
+          winget validate --manifest winget
+          # This code only means warnings. The runner wrongly complains about the
+          # address of the schema.
+          if ($LASTEXITCODE -notin 0, -1978335192) { throw "exit code $LASTEXITCODE" }
+          exit 0
+      # The way winget does it. From a file on this computer, winget itself
+      # would stop at the question whether to trust an unsigned setup.
+      - name: Install and remove
+        timeout-minutes: 5
+        run: |
+          $url = (Select-String 'InstallerUrl: (.*)' winget/*.installer.yaml).Matches.Groups[1].Value
+          $sum = (Select-String 'InstallerSha256: (.*)' winget/*.installer.yaml).Matches.Groups[1].Value
+          Invoke-WebRequest $url -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash -ne $sum) { throw "wrong checksum" }
+          Start-Process ./setup.exe /S -Wait
+          $entry = Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Borderust
+          if ($entry.DisplayVersion -ne $env:VERSION) { throw "installed: $($entry.DisplayVersion)" }
+          Start-Process "$($entry.InstallLocation)/uninstall.exe" /S -Wait
+          # It goes on as a copy of itself.
+          Start-Sleep 5
+          if (Test-Path "$($entry.InstallLocation)/borderust.exe") { throw "still there" }
+      - name: Send in
+        if: github.event_name != 'pull_request'
+        env:
+          # The program reads the token from here.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            echo "::notice::Not sent to winget: secret WINGET_TOKEN missing"
+            exit 0
+          }
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          ./wingetcreate.exe submit --no-open --prtitle "Niklas970.Borderust version $env:VERSION" winget
+          exit $LASTEXITCODE

@@ -1,0 +1,33 @@
+# Maintainer: Niklas970 <https://github.com/Niklas970>
+# Written by packaging/build.sh of the Borderust repository.
+
+pkgname=borderust-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='One mouse and keyboard for Windows and Linux'
+arch=('x86_64')
+url='https://github.com/Niklas970/Borderust'
+license=('MIT')
+depends=('curl' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libxkbcommon' 'wayland' 'xdg-desktop-portal')
+optdepends=('xdg-desktop-portal-kde: for KDE Plasma'
+            'xdg-desktop-portal-gnome: for GNOME')
+provides=('borderust')
+conflicts=('borderust')
+options=('!strip' '!debug')
+_id=io.github.niklas970.Borderust
+_raw="https://raw.githubusercontent.com/Niklas970/Borderust/v$pkgver"
+source=("borderust-$pkgver::$url/releases/download/v$pkgver/Borderust_${pkgver}_linux-x86_64"
+        "logo-$pkgver.svg::$_raw/assets/logo.svg"
+        "LICENSE-$pkgver::$_raw/LICENSE"
+        "$_id.desktop")
+sha256sums=('@PROGRAM@'
+            '@LOGO@'
+            '@LICENSE@'
+            '@DESKTOP@')
+
+package() {
+  install -Dm755 "borderust-$pkgver" "$pkgdir/usr/bin/borderust"
+  install -Dm644 "logo-$pkgver.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_id.svg"
+  install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$_id.desktop" -t "$pkgdir/usr/share/applications"
+}

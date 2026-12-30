@@ -9,6 +9,8 @@ use std::{
 
 use anyhow::{Context, Result};
 
+use crate::update::is_packaged;
+
 pub const ID: &str = "io.github.niklas970.Borderust";
 const ICON: &str = include_str!("../../../assets/logo.svg");
 
@@ -30,7 +32,7 @@ fn entry_path() -> Option<PathBuf> {
 }
 
 pub fn exists() -> bool {
-    entry_path().is_some_and(|path| path.exists())
+    is_packaged() || entry_path().is_some_and(|path| path.exists())
 }
 
 fn icon_path() -> Option<PathBuf> {
@@ -41,7 +43,11 @@ fn icon_path() -> Option<PathBuf> {
 pub fn text(arguments: &str) -> Result<String> {
     // By name, the desktop only finds pictures in folders that existed when it
     // started. The folder may be new.
-    let icon = icon_path().context("no home folder")?;
+    let icon = if is_packaged() {
+        ID.into()
+    } else {
+        icon_path().context("no home folder")?
+    };
     let icon = icon.to_str().context("unreadable path")?;
     let program = env::current_exe()?;
     let program = program.to_str().context("unreadable path")?;
@@ -69,6 +75,17 @@ pub fn install() -> Result<()> {
     let icon = icon_path().context("no home folder")?;
     let entry = entry_path().context("no home folder")?;
     let mut changed = false;
+    if is_packaged() {
+        // The package brings both along. Those of an earlier setup would hide
+        // them and start the old program.
+        for path in [icon, entry] {
+            changed |= fs::remove_file(path).is_ok();
+        }
+        if changed {
+            refresh_menu();
+        }
+        return Ok(());
+    }
     for (path, content) in [(icon, ICON.to_owned()), (entry, text("")?)] {
         if fs::read_to_string(&path).is_ok_and(|old| old == content) {
             continue;
@@ -79,12 +96,16 @@ pub fn install() -> Result<()> {
         changed = true;
     }
     if changed {
-        // KDE notices the change by itself, but only after the window is
-        // open. Other desktops do not have this program.
-        let _ = Command::new("kbuildsycoca6")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        refresh_menu();
     }
     Ok(())
+}
+
+/// KDE notices the change by itself, but only after the window is open. Other
+/// desktops do not have this program.
+fn refresh_menu() {
+    let _ = Command::new("kbuildsycoca6")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }

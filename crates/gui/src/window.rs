@@ -306,6 +306,10 @@ impl Window {
     }
 
     fn install(&mut self, update: Update) -> Task<Message> {
+        if update::is_packaged() {
+            self.updates = Updates::Found(update);
+            return Task::none();
+        }
         self.updates = Updates::Loading(update.clone());
         let folder = self.downloads.clone();
         let work = async move { update::prepare(&update, &folder) };
