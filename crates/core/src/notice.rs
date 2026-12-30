@@ -7,7 +7,7 @@ mod system {
     use anyhow::Result;
     use ashpd::zbus::{Connection, Proxy};
 
-    /// KDE only. Other desktops do not offer this.
+    /// KDE only. GNOME keeps this to itself.
     pub fn show(text: String) {
         tokio::spawn(async move { ask_kde(&text).await });
     }

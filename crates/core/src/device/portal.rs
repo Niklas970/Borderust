@@ -42,6 +42,7 @@ use tokio::{
 use super::{Action, CaptureEvent, DeviceCommand, Keyboard, Mouse, Step, Watch};
 use crate::{
     config::HoldKey,
+    desktop::{self, Desktop},
     desktop_entry,
     identity::Fingerprint,
     journal::{self, Station},
@@ -172,7 +173,8 @@ async fn run(
                     capture.release(None).await?;
                     continue;
                 };
-                let ask = capture.watch.hold_key != HoldKey::None;
+                let ask = capture.watch.hold_key != HoldKey::None
+                    && Desktop::current().tells_held_keys();
                 let until = Instant::now() + capture.watch.delay;
                 let push = Push { way, position, until, pulled: 0.0, ask };
                 capture.push(push, &events).await?;
@@ -218,7 +220,7 @@ async fn run(
                 events.send(CaptureEvent::ScreenChanged(capture.screen.clone()))?;
             }
             event = capture.events.next() => {
-                let event = event.with_context(|| tr!("KDE hat die Mausabfrage beendet", "KDE stopped reading the mouse"))?;
+                let event = event.with_context(stopped_reading)?;
                 let event = event?;
                 if let EiEvent::KeyboardModifiers(event) = &event {
                     capture.modifiers = Some(event.depressed);
@@ -241,7 +243,7 @@ async fn run(
                 }
             }
             event = control.events.next() => {
-                let event = event.with_context(|| tr!("KDE hat die Maussteuerung beendet", "KDE stopped controlling the mouse"))?;
+                let event = event.with_context(stopped_controlling)?;
                 control.update(event?)?;
             }
             command = commands.recv() => match command {
@@ -273,6 +275,29 @@ fn call(capture: &mut Capture, control: &mut Control, who: Option<Fingerprint>) 
         control.execute(&DeviceCommand::MoveTo(point))?;
     }
     Ok(())
+}
+
+fn unsupported() -> String {
+    tr!(
+        "Dieser Desktop erlaubt es nicht, Maus und Tastatur zu teilen. Es geht mit KDE Plasma und GNOME.",
+        "This desktop does not allow sharing mouse and keyboard. It works with KDE Plasma and GNOME."
+    )
+}
+
+fn stopped_reading() -> String {
+    let desktop = desktop::name();
+    tr!(
+        "{desktop} hat die Mausabfrage beendet",
+        "{desktop} stopped reading the mouse"
+    )
+}
+
+fn stopped_controlling() -> String {
+    let desktop = desktop::name();
+    tr!(
+        "{desktop} hat die Maussteuerung beendet",
+        "{desktop} stopped controlling the mouse"
+    )
 }
 
 async fn libei(fd: OwnedFd, kind: ContextType) -> Result<(Connection, EiConvertEventStream)> {
@@ -396,10 +421,7 @@ impl Capture {
     async fn open(bus: &zbus::Connection, watch: Watch, dir: &Path) -> Result<Self> {
         let portal = InputCapture::with_connection(bus.clone())
             .await
-            .context(tr!(
-                "Der Desktop bietet das InputCapture-Portal nicht an",
-                "The desktop does not offer the InputCapture portal"
-            ))?;
+            .with_context(unsupported)?;
         let session = Self::start(&portal, Token::new(dir, CAPTURE_TOKEN))
             .await
             .context(tr!(
@@ -488,6 +510,9 @@ impl Capture {
     }
 
     async fn watch_edges(&mut self) -> Result<()> {
+        // GNOME refuses every barrier while it still watches the old ones. It
+        // may also have stopped by itself.
+        let _ = self.portal.disable(&self.session, Default::default()).await;
         (self.screen, self.barriers) =
             Self::set_barriers(&self.portal, &self.session, &self.watch).await?;
         Ok(())
@@ -616,13 +641,7 @@ impl Capture {
                 self.connection.flush()?;
                 None
             }
-            EiEvent::Disconnected(_) => bail!(
-                "{}",
-                tr!(
-                    "KDE hat die Mausabfrage beendet",
-                    "KDE stopped reading the mouse"
-                )
-            ),
+            EiEvent::Disconnected(_) => bail!(stopped_reading()),
             EiEvent::PointerMotion(event) => Some(CaptureEvent::Motion {
                 dx: event.dx,
                 dy: event.dy,
@@ -667,8 +686,8 @@ impl Capture {
     }
 }
 
-/// The sides at which KDE lets the pointer out. Between two monitors it does
-/// not, and it refuses anything shorter than the whole side.
+/// The sides at which the desktop lets the pointer out. Between two monitors it
+/// does not, and KDE refuses anything shorter than the whole side.
 fn watched(screen: &Screen, ways: &[Way]) -> Vec<Side> {
     let mut sides: Vec<Side> = vec![];
     for exit in ways.iter().map(|way| way.exit) {
@@ -715,10 +734,7 @@ impl Control {
     async fn open(bus: &zbus::Connection, dir: &Path) -> Result<Self> {
         let portal = RemoteDesktop::with_connection(bus.clone())
             .await
-            .context(tr!(
-                "Der Desktop bietet das RemoteDesktop-Portal nicht an",
-                "The desktop does not offer the RemoteDesktop portal"
-            ))?;
+            .with_context(unsupported)?;
         let token = Token::new(dir, CONTROL_TOKEN);
         let session = portal.create_session(Default::default()).await?;
         let options = SelectDevicesOptions::default()
@@ -750,22 +766,20 @@ impl Control {
         };
         tokio::time::timeout(DEVICE_TIMEOUT, control.wait_for_pointer())
             .await
-            .context(tr!(
-                "KDE stellt keinen steuerbaren Mauszeiger bereit",
-                "KDE offers no pointer to control"
-            ))??;
+            .with_context(|| {
+                let desktop = desktop::name();
+                tr!(
+                    "{desktop} stellt keinen steuerbaren Mauszeiger bereit",
+                    "{desktop} offers no pointer to control"
+                )
+            })??;
         Ok(control)
     }
 
     async fn wait_for_pointer(&mut self) -> Result<()> {
         while self.pointer.is_none() {
             let event = self.events.next().await;
-            self.update(event.with_context(|| {
-                tr!(
-                    "KDE hat die Maussteuerung beendet",
-                    "KDE stopped controlling the mouse"
-                )
-            })??)?;
+            self.update(event.with_context(stopped_controlling)??)?;
         }
         Ok(())
     }
@@ -807,13 +821,7 @@ impl Control {
             }
             EiEvent::DevicePaused(event) => self.forget(&event.device),
             EiEvent::DeviceRemoved(event) => self.forget(&event.device),
-            EiEvent::Disconnected(_) => bail!(
-                "{}",
-                tr!(
-                    "KDE hat die Maussteuerung beendet",
-                    "KDE stopped controlling the mouse"
-                )
-            ),
+            EiEvent::Disconnected(_) => bail!(stopped_controlling()),
             _ => {}
         }
         self.connection.flush()?;

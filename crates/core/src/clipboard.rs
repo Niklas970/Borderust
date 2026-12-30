@@ -127,11 +127,89 @@ fn mark_files(paths: &[PathBuf]) -> Mark {
 /// Password managers mark what must not be kept or passed on.
 #[cfg(target_os = "linux")]
 fn is_secret() -> bool {
-    use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
+    use wl_clipboard_rs::paste::{ClipboardType, Error, Seat, get_mime_types};
     // Set by KeePassXC and others, read by KDE.
     const HINT: &str = "x-kde-passwordManagerHint";
-    get_mime_types(ClipboardType::Regular, Seat::Unspecified)
-        .is_ok_and(|kinds| kinds.contains(HINT))
+    match get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
+        Ok(kinds) => kinds.contains(HINT),
+        // GNOME. There the clipboard is read through X11, too.
+        Err(Error::MissingProtocol { .. }) => x11::offers(HINT).unwrap_or_else(|error| {
+            // Better not sent than given away.
+            journal::note(format!("{error:#}"));
+            true
+        }),
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod x11 {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use anyhow::{Result, bail};
+    use x11rb::{
+        COPY_DEPTH_FROM_PARENT, CURRENT_TIME,
+        connection::Connection,
+        protocol::{
+            Event,
+            xproto::{AtomEnum, ConnectionExt, CreateWindowAux, WindowClass},
+        },
+    };
+
+    const PATIENCE: Duration = Duration::from_secs(1);
+    const PAUSE: Duration = Duration::from_millis(5);
+    /// Far more kinds than any program offers.
+    const MOST_KINDS: u32 = 4096;
+
+    /// Whether the clipboard holds this kind of content.
+    pub fn offers(kind: &str) -> Result<bool> {
+        let (x11, screen) = x11rb::connect(None)?;
+        let atom = |name: &str| -> Result<u32> {
+            Ok(x11.intern_atom(false, name.as_bytes())?.reply()?.atom)
+        };
+        let (clipboard, targets) = (atom("CLIPBOARD")?, atom("TARGETS")?);
+        let (kind, answer) = (atom(kind)?, atom("BORDERUST")?);
+        // The answer needs a window, which goes away with the connection.
+        let window = x11.generate_id()?;
+        x11.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            x11.setup().roots[screen].root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )?;
+        x11.convert_selection(window, clipboard, targets, answer, CURRENT_TIME)?;
+        x11.flush()?;
+        let asked = Instant::now();
+        while asked.elapsed() < PATIENCE {
+            let Some(event) = x11.poll_for_event()? else {
+                thread::sleep(PAUSE);
+                continue;
+            };
+            if let Event::SelectionNotify(event) = event {
+                // Nothing was copied yet.
+                if event.property == x11rb::NONE {
+                    return Ok(false);
+                }
+                let kinds = x11
+                    .get_property(false, window, answer, AtomEnum::ANY, 0, MOST_KINDS)?
+                    .reply()?;
+                return Ok(kinds
+                    .value32()
+                    .is_some_and(|mut kinds| kinds.any(|k| k == kind)));
+            }
+        }
+        bail!("the clipboard does not answer")
+    }
 }
 
 #[cfg(windows)]

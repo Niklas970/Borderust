@@ -80,8 +80,10 @@ async fn hold(mut wishes: UnboundedReceiver<()>) -> anyhow::Result<()> {
 
 #[cfg(target_os = "linux")]
 mod system {
+    use std::time::Duration;
+
     use anyhow::Result;
-    use ashpd::zbus::Connection;
+    use ashpd::zbus::{self, Connection};
     use tokio::sync::watch;
     use wayland_client::{
         Connection as Display, Dispatch, Proxy, QueueHandle, delegate_noop,
@@ -94,10 +96,35 @@ mod system {
     };
 
     use super::IDLE;
+    use crate::desktop::Desktop;
+
+    /// How often GNOME is asked.
+    const PAUSE: Duration = Duration::from_secs(5);
 
     struct Watcher(watch::Sender<bool>);
 
+    /// GNOME only answers this question. It counts the input alone.
+    async fn ask_gnome(active: &watch::Sender<bool>) -> Result<()> {
+        let name = "org.gnome.Mutter.IdleMonitor";
+        let connection = Connection::session().await?;
+        let path = "/org/gnome/Mutter/IdleMonitor/Core";
+        let monitor = zbus::Proxy::new(&connection, name, path, name).await?;
+        while !active.is_closed() {
+            let idle: u64 = monitor.call("GetIdletime", &()).await?;
+            let is_active = Duration::from_millis(idle) < IDLE;
+            active.send_if_modified(|known| std::mem::replace(known, is_active) != is_active);
+            tokio::time::sleep(PAUSE).await;
+        }
+        Ok(())
+    }
+
     pub fn watch(active: &watch::Sender<bool>) -> Result<()> {
+        if Desktop::current() == Desktop::Gnome {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            return runtime.block_on(ask_gnome(active));
+        }
         let display = Display::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<Watcher>(&display)?;
         let handle = queue.handle();

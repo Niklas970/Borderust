@@ -8,7 +8,7 @@
   <a href="https://github.com/Niklas970/Borderust/releases/latest"><img src="https://img.shields.io/github/v/release/Niklas970/Borderust?label=Download" alt="Latest version"></a>
   <a href="https://github.com/Niklas970/Borderust/actions/workflows/ci.yml"><img src="https://github.com/Niklas970/Borderust/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Niklas970/Borderust" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE)-0078d4" alt="Windows 10 | 11 | Linux (KDE)">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(KDE%20%7C%20GNOME)-0078d4" alt="Windows 10 | 11 | Linux (KDE | GNOME)">
   <img src="https://img.shields.io/badge/status-alpha-e2793f" alt="Alpha">
   <a href="https://github.com/Niklas970/Borderust/stargazers"><img src="https://img.shields.io/github/stars/Niklas970/Borderust?style=flat" alt="Stars"></a>
   <img src="https://img.shields.io/badge/Rust-stable-dea584?logo=rust&logoColor=white" alt="Rust">
@@ -81,18 +81,18 @@ sh Borderust_*_linux-x86_64-setup.run
 
 The setup needs no root, installs to `~/.local/bin` and adds Borderust to the start menu. `~/.local/bin/borderust-uninstall` removes it again.
 
-Requirements: Windows 10 or 11, and Linux with KDE Plasma 6.1 or later on Wayland. Both computers need the same version and the same network.
+Requirements: Windows 10 or 11, and Linux with KDE Plasma 6.1 or GNOME 46 or later on Wayland. Both computers need the same version and the same network.
 
 ## Getting started
 
 1. Start Borderust on both computers.
 2. If both show the same code, choose **Yes, the same** on both.
 3. One computer asks where the other screen stands: **Above**, **Left**, **Right** or **Below**. The other one takes the opposite side.
-4. On Linux, confirm the questions from KDE.
+4. On Linux, confirm the questions from the desktop. GNOME asks twice, and both times the switch at the top has to be on.
 
 Next time, starting it on both computers is enough. **Add computer** pairs one more. Closing the window leaves Borderust running in the tray, where you can also quit it.
 
-**Emergency key:** Win+Shift+Esc on Windows, Meta+Shift+Esc on KDE.
+**Emergency key:** Win+Shift+Esc on Windows, Meta+Shift+Esc on Linux.
 
 ### The other computer is not found
 
@@ -108,12 +108,13 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 
 ## Limits
 
-- On KDE, the computer's own mouse leaves at the outer edges only, not between two of its own screens. A mouse that comes from another computer can leave there.
+- On Linux, the computer's own mouse leaves at the outer edges only, not between two of its own screens. A mouse that comes from another computer can leave there.
 - Windows running as administrator and the Windows sign-in screen cannot be controlled.
 - Without a mouse attached, the pointer may be invisible on Windows.
 - A keyboard attached to a Linux computer always goes along with the mouse or stays there, because the desktop only hands out both together.
 - A Linux computer does not learn about clicks. If the keyboard follows the last click, moving on its own touchpad is enough to fetch it.
-- Linux desktops other than KDE are untested.
+- GNOME shows no notes and no ring, does not darken its screens and offers no key to hold at the edge. Keyboard shortcuts need GNOME 48. The tray needs the AppIndicator extension, which Ubuntu brings along. Without it, closing the window quits Borderust.
+- Other Linux desktops such as Hyprland, Sway or COSMIC do not work yet, because they do not let programs watch the edges of the screen.
 - Copied files: up to 16 GB together, 1 GB unless you change it. Links inside folders are left out.
 - Borderust only recognizes passwords that the password manager marks, as KeePassXC does. Browser extensions mostly do not. Text you select and copy yourself is shared as usual.
 - On Linux, fullscreen games do not lock the mouse. The delay at the edge helps.

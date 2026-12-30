@@ -9,6 +9,7 @@ use std::{
 use borderust_core::{
     VERSION, autostart,
     config::{Config, Feel, Settings, Shortcut},
+    desktop::{self, Desktop},
     device,
     device::Step,
     engine::Place,
@@ -556,12 +557,13 @@ impl Window {
         let monitors = &overview.monitors;
         let is_blocked =
             |way: &Way| way.from.is_none() && is_inner(monitors, way.exit.edge, &way.exit.monitor);
-        // KDE only lets the own mouse out at the outermost edges.
+        // The desktop only lets the own mouse out at the outermost edges.
         let blocked = cfg!(target_os = "linux") && self.config.plan.ways().iter().any(is_blocked);
+        let desktop = desktop::name();
         let tip = text(if blocked {
             tr!(
-                "KDE lässt die Maus dieses Rechners nur am äußeren Rand hinaus, nicht zwischen zwei eigenen Bildschirmen.",
-                "KDE lets the mouse of this computer out at the outer edges only, not between two screens of its own."
+                "{desktop} lässt die Maus dieses Rechners nur am äußeren Rand hinaus, nicht zwischen zwei eigenen Bildschirmen.",
+                "{desktop} lets the mouse of this computer out at the outer edges only, not between two screens of its own."
             )
         } else {
             tr!(
@@ -870,29 +872,31 @@ fn preparing<'a>(now: Step, slow: bool) -> Element<'a, Message> {
             tr!("Maus und Tastatur steuern", "Control mouse and keyboard"),
         ),
     ]);
-    let mut body = column![
-        page(
-            title,
-            tr!(
-                "KDE fragt beim ersten Mal, ob Borderust das darf.",
-                "The first time, KDE asks whether Borderust may do this."
-            ),
-            vec![],
-        ),
-        card(steps),
-    ]
-    .spacing(18);
+    let desktop = desktop::name();
+    let hint = if Desktop::current() == Desktop::Gnome {
+        // Its question starts with the permission turned off.
+        tr!(
+            "GNOME fragt beim ersten Mal zweimal, ob Borderust das darf. Leg dort jeweils den Schalter um und bestätige oben rechts.",
+            "The first time, GNOME asks twice whether Borderust may do this. Turn on the switch there each time and confirm at the top right."
+        )
+    } else {
+        tr!(
+            "{desktop} fragt beim ersten Mal, ob Borderust das darf.",
+            "{desktop} asks the first time whether Borderust may do this."
+        )
+    };
+    let mut body = column![page(title, hint, vec![],), card(steps),].spacing(18);
     if slow {
         let tip = if now == Step::Connect {
             tr!(
-                "KDE antwortet nicht. Meist hilft es, sich ab- und wieder anzumelden.",
-                "KDE does not answer. Signing out and in again usually helps."
+                "{desktop} antwortet nicht. Meist hilft es, sich ab- und wieder anzumelden.",
+                "{desktop} does not answer. Signing out and in again usually helps."
             )
         } else {
             tr!(
-                "KDE wartet wohl auf deine Antwort. Das Fenster mit der Frage kann hinter \
+                "{desktop} wartet wohl auf deine Antwort. Das Fenster mit der Frage kann hinter \
                  anderen oder auf einem anderen Bildschirm liegen.",
-                "KDE is probably waiting for your answer. The window with the question may be \
+                "{desktop} is probably waiting for your answer. The window with the question may be \
                  behind others or on another screen."
             )
         };
@@ -1411,13 +1415,16 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_slow_desktop_gets_an_explanation() {
-        const TIP: &str = "KDE antwortet nicht. Meist hilft es, sich ab- und wieder anzumelden.";
+        let tip = format!(
+            "{} antwortet nicht. Meist hilft es, sich ab- und wieder anzumelden.",
+            desktop::name()
+        );
         let (mut window, mut commands) = window();
         let step = Step::Connect;
         show(&mut window, Status::Preparing { step, slow: false });
-        assert!(simulator(window.view()).find(TIP).is_err());
+        assert!(simulator(window.view()).find(tip.as_str()).is_err());
         show(&mut window, Status::Preparing { step, slow: true });
-        simulator(window.view()).find(TIP).unwrap();
+        simulator(window.view()).find(tip.as_str()).unwrap();
         click(&mut window, "Noch einmal fragen");
         assert_eq!(commands.try_recv(), Ok(Command::Start));
     }
