@@ -70,6 +70,8 @@ pub struct Computer {
     pub transfer: Option<Transfer>,
     /// Of the program there, if it differs from this one.
     pub version: Option<String>,
+    /// Has no screen for the mouse.
+    pub phone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +179,10 @@ pub enum Order {
     CancelTransfer(Fingerprint),
     /// Sends these files to a peer.
     SendFiles(Fingerprint, Vec<PathBuf>),
+    /// Sends the clipboard to a peer, although the mouse does not go there.
+    SendClipboard(Fingerprint),
+    /// Asks a peer for its clipboard.
+    FetchClipboard(Fingerprint),
 }
 
 /// What sharing works with, apart from the mouse and the links.
@@ -477,6 +483,8 @@ pub async fn run(
                 Order::Configure(config) => share.configure(*config).await,
                 Order::CancelTransfer(who) => share.cancel_transfer(who),
                 Order::SendFiles(who, paths) => share.send_files(who, paths),
+                Order::SendClipboard(who) => share.push_clipboard(who),
+                Order::FetchClipboard(who) => share.fetch_clipboard(who).await,
                 Order::UpdateOthers => share.send_all(&Message::Update).await,
             },
             // While the mouse is away, this is only its own movement.
@@ -557,7 +565,11 @@ impl<W: FnMut(Event)> Share<W> {
         // Whoever moves on wants to paste over there what was copied here.
         let after = self.engine.place();
         match (before, after) {
-            (_, Place::Away(_)) | (Place::Visited(_), Place::Home) => self.elsewhere = true,
+            (_, Place::Away(_)) => self.elsewhere = true,
+            // Nobody looks at another screen after using a phone.
+            (Place::Visited(who), Place::Home) => {
+                self.elsewhere = self.config.peer(who).is_none_or(|peer| !peer.phone);
+            }
             (_, Place::Visited(_)) | (Place::Away(_), Place::Home) => self.elsewhere = false,
             (Place::Home, Place::Home) => {}
         }
@@ -631,6 +643,34 @@ impl<W: FnMut(Event)> Share<W> {
                 let _ = inbox.send((id, News::Copied(mark, content)));
             }
         });
+    }
+
+    /// Sends the clipboard again even if the peer had it before.
+    fn push_clipboard(&mut self, who: Fingerprint) {
+        let Some(link) = self.link(who) else {
+            return;
+        };
+        if !link.wanted || !link.accepts.load(Ordering::Relaxed) {
+            (self.watcher)(Event::NotSent(tr!(
+                "Die Zwischenablage ist für diese Verbindung ausgeschaltet",
+                "The clipboard is turned off for this connection"
+            )));
+            return;
+        }
+        link.mark = None;
+        self.send_clipboard(who);
+    }
+
+    /// The clipboard follows the keyboard, so this comes and goes at once.
+    async fn fetch_clipboard(&mut self, who: Fingerprint) {
+        if self.engine.types_on() == Some(who) {
+            return;
+        }
+        if let Some(link) = self.link(who) {
+            for on in [true, false] {
+                let _ = link.sender.send(&Message::Typing { on }).await;
+            }
+        }
     }
 
     /// Whatever was copied before is not worth sending any more.
@@ -955,6 +995,7 @@ impl<W: FnMut(Event)> Share<W> {
                 can_wake: peer.mac.is_some(),
                 transfer: link.and_then(Active::transfer),
                 version,
+                phone: peer.phone,
             }
         });
         let overview = Overview {

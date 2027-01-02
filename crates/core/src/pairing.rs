@@ -128,6 +128,7 @@ pub async fn pair(
         address: link.address,
         mac: None,
         feel: Feel::default(),
+        phone: false,
         passage: None,
         shortcut: None,
         clipboard: true,

@@ -158,7 +158,7 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
         let remove = tr!("Entfernen", "Remove");
         end.push(small_button(remove, Message::Removing(Some(who))))
     };
-    let mut body = column![
+    let controls = column![
         settings::sliding(
             tr!("Tempo der Maus dort", "Speed of the mouse there"),
             format!("{:.0} %", feel.speed * 100.0),
@@ -193,6 +193,11 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
         ),
     ]
     .spacing(12);
+    // No mouse goes to a phone.
+    let mut body = column![].spacing(12);
+    if !peer.phone {
+        body = body.push(controls);
+    }
     if window.config.settings.clipboard {
         body = body.push(settings::switch(
             tr!("Zwischenablage teilen", "Share the clipboard"),
@@ -203,6 +208,9 @@ fn options<'a>(window: &Window, peer: &Peer, removing: bool) -> Element<'a, Mess
             peer.clipboard,
             move |on| Message::Send(Command::ShareClipboard(who, on)),
         ));
+    }
+    if peer.phone {
+        return body.push(end).into();
     }
     body = body.push(settings::list(
         tr!("Steht auf dieser Seite", "Stands on this side"),

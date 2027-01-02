@@ -44,6 +44,26 @@ jobs:
       - run: cargo test --locked -p borderust-core --lib the_real_ -- --ignored --test-threads=1
         if: runner.os == 'Windows'
 
+  # The app for phones, with its own tests and its part in Rust.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked cargo-ndk@4.1.2
+      # The tests imitate an Android that needs this one.
+      - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      # The same as in android/app/build.gradle.kts.
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+      - run: cargo ndk -t arm64-v8a --platform 29 clippy --locked -p borderust-mobile
+      - run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug -Ptargets=arm64-v8a
+        working-directory: android
+
   deny:
     runs-on: ubuntu-latest
     steps:

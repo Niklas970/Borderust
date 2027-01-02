@@ -239,6 +239,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
             feel: Feel::default(),
+            phone: false,
             passage: None,
             shortcut: None,
             clipboard: true,
@@ -253,6 +254,7 @@ mod tests {
             can_wake: false,
             transfer: None,
             version: None,
+            phone: false,
         };
         let facts = |state, found| Facts {
             config: Config {

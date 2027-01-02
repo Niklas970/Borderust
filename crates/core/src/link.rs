@@ -4,7 +4,7 @@ use std::{
     fmt,
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -204,7 +204,13 @@ impl Port {
                     let incoming = incoming.context("Netzwerk-Port geschlossen")?;
                     attempts.spawn(accept(incoming, self.update_wanted.clone()));
                 }
-                Some(Ok(Ok(link))) = attempts.join_next() => return Ok(link),
+                // Matching only good links here would stop waiting for all others
+                // as soon as one fails.
+                Some(attempt) = attempts.join_next() => {
+                    if let Ok(Ok(link)) = attempt {
+                        return Ok(link);
+                    }
+                }
             }
         }
     }
@@ -323,7 +329,18 @@ async fn greet(connection: Connection, send: SendStream, receive: RecvStream) ->
     })))
 }
 
+/// What this computer is called, where the system does not tell.
+static NAME: OnceLock<String> = OnceLock::new();
+
+/// Counts from the first call on.
+pub fn set_host_name(name: String) {
+    let _ = NAME.set(name);
+}
+
 pub fn host_name() -> String {
+    if let Some(name) = NAME.get() {
+        return name.clone();
+    }
     #[cfg(windows)]
     let name = std::env::var("COMPUTERNAME").ok();
     #[cfg(not(windows))]
@@ -336,6 +353,29 @@ pub fn host_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::{sleep, timeout};
+
+    #[tokio::test]
+    async fn a_failed_attempt_does_not_hide_the_next_one() {
+        let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let only = |who: &Identity| Trust::Only([who.fingerprint()].into());
+        let port = Port::open(0, &a, only(&b)).unwrap();
+        let peer = Port::open(0, &b, only(&a)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.number().unwrap());
+
+        // Nobody answers yet, so the first call is given up.
+        assert!(
+            timeout(Duration::from_millis(300), peer.connect(addr))
+                .await
+                .is_err()
+        );
+        let call = tokio::spawn(async move { peer.connect(addr).await });
+        sleep(Duration::from_millis(300)).await;
+
+        let link = timeout(Duration::from_secs(10), port.accept()).await;
+        assert_eq!(link.unwrap().unwrap().peer, b.fingerprint());
+        call.await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn another_version_can_be_asked_to_update() {

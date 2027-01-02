@@ -1,19 +1,25 @@
 //! Access to the real mouse and keyboard, one implementation per operating
 //! system.
 
-use std::{path::Path, time::Duration};
+#[cfg(not(target_os = "android"))]
+use std::path::Path;
+use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
     config::{Config, HoldKey},
     identity::Fingerprint,
-    keys::{Combination, Held},
+    keys::Combination,
     plan::Way,
     protocol::{Button, Key},
     screen::{Point, Rect, Screen},
 };
+
+#[cfg(not(target_os = "android"))]
+use crate::keys::Held;
 
 #[cfg(target_os = "linux")]
 mod portal;
@@ -121,6 +127,7 @@ impl Watch {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     /// The peer that a shortcut means, and where the pointer appears there.
     fn target(
         &self,
@@ -135,6 +142,7 @@ impl Watch {
         target.copied()
     }
 
+    #[cfg(not(target_os = "android"))]
     /// What the shortcut that was just completed does.
     fn shortcut(&self, held: &Held, pressed: Key) -> Option<Action> {
         let mut shortcuts = self.shortcuts.iter();
@@ -217,6 +225,7 @@ pub struct Mouse {
 
 /// Starts watching. `dir` keeps permissions between starts, `steps` hears what
 /// happens meanwhile.
+#[cfg(not(target_os = "android"))]
 pub async fn open(watch: Watch, dir: &Path, steps: UnboundedSender<Step>) -> Result<Mouse> {
     #[cfg(target_os = "linux")]
     return portal::open(watch, dir, steps).await;

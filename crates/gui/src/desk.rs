@@ -116,7 +116,7 @@ fn complete(overview: &Overview, config: &Config) -> Plan {
     if !plan.knows(None) {
         plan.place(None, &overview.monitors, Edge::Right, None);
     }
-    for computer in &overview.computers {
+    for computer in overview.computers.iter().filter(|c| !c.phone) {
         let who = Some(computer.fingerprint);
         if !plan.knows(who) {
             let monitors = match &computer.monitors[..] {
@@ -629,6 +629,7 @@ mod tests {
                 can_wake: false,
                 transfer: None,
                 version: None,
+                phone: false,
             }],
         }
     }

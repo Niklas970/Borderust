@@ -42,6 +42,7 @@ As of December 2026.
 - **The keyboard follows, or stays.** It types where the mouse is. On Windows you can also let it follow the last click, also on the touchpad or touchscreen of the other computer, or stay on one computer, and a shortcut sends it back and forth. So you can type on one computer while the mouse is on the other.
 - **Shared clipboard.** Copied texts, pictures and files go along with the mouse, if you like only for some computers. What a password manager marks as secret stays where it is.
 - **Send files directly.** Choose files and they end up in the downloads folder of the other computer, without copy and paste.
+- **From the phone, too.** The Android app is a touchpad and a keyboard for the computer and sends texts and files back and forth. More under [Phone](#phone).
 - **Arrange freely.** Drag every single screen in the window to where it stands, with Shift the whole computer. A screen can also stand between two screens of another computer, and several computers can stand in a row.
 - **Pairing by code.** Both computers find each other in the network and show the same six digits. There are no addresses or keys to type.
 - **Encrypted.** From then on Borderust accepts only paired computers.
@@ -102,6 +103,24 @@ Enter its address in the window. On at least one computer the firewall has to le
 
 **Settings → Program → Self-test** checks the network, the connection and what the desktop allows. **Copy report** puts the result, the latest errors and the last crash into the clipboard, for example for an issue.
 
+## Phone
+
+> The app will come with the version after 0.3.0.
+
+<p align="center"><img src="assets/phone-home.png" width="260" alt="The app is connected to a computer"> <img src="assets/phone-pad.png" width="260" alt="The touchpad with extra keys"></p>
+
+- **Touchpad and keyboard.** One finger moves the mouse, a tap clicks, two fingers scroll or click right. The keyboard of the phone types on the computer, with extra keys like Ctrl, Alt, Esc and the arrows.
+- **Texts.** A text from the phone ends up in the clipboard of the computer, and a button brings that clipboard to the phone.
+- **Files.** They end up in the downloads folder on both sides. Other apps can send them with **Share**.
+
+To set it up:
+
+1. Open `Borderust_*_android.apk` from [Releases](https://github.com/Niklas970/Borderust/releases/latest) on the phone and allow installing from this source. It needs Android 10 or later.
+2. Choose **Add computer** on the computer, and **Pair** in the app.
+3. Compare the code on both and confirm it.
+
+The phone and the computer have to be in the same network. In a guest network, devices often cannot see each other. The mouse of the computer cannot move to the phone yet.
+
 ## Privacy
 
 Mouse, keyboard and clipboard stay in your own network. There is no account, no telemetry and no ads. Borderust only asks GitHub whether there is a new version. Visible in the network are the computer name and the fingerprint of the public key. Keys and settings are stored in `%APPDATA%\borderust` or `~/.config/borderust`. More under [Security](SECURITY.md).
@@ -114,6 +133,8 @@ Mouse, keyboard and clipboard stay in your own network. There is no account, no 
 - A keyboard attached to a Linux computer always goes along with the mouse or stays there, because the desktop only hands out both together.
 - A Linux computer does not learn about clicks. If the keyboard follows the last click, moving on its own touchpad is enough to fetch it.
 - Linux desktops other than KDE are untested.
+- Android only hands the clipboard to the app that is open. So with a phone it does not go along by itself, but at the press of a button.
+- The keyboard of the phone knows the German and the US layout of the computer. Send other characters as a text.
 - Copied files: up to 16 GB together, 1 GB unless you change it. Links inside folders are left out.
 - Borderust only recognizes passwords that the password manager marks, as KeePassXC does. Browser extensions mostly do not. Text you select and copy yourself is shared as usual.
 - On Linux, fullscreen games do not lock the mouse. The delay at the edge helps.
@@ -127,6 +148,8 @@ Rust for the core and the interface ([iced](https://iced.rs)).
 |---|---|
 | `crates/core` | Discovery, pairing, encrypted link, handover, clipboard, updates, access to mouse and keyboard |
 | `crates/gui` | The `borderust` program: window, settings, tray |
+| `crates/mobile` | The part of the phone app in Rust |
+| `android` | The app for Android in Kotlin with Compose |
 | `installer` | Setups for Windows and Linux |
 
 ```sh
@@ -144,12 +167,29 @@ BORDERUST_PICTURES=/tmp/pictures cargo test -p borderust pictures -- --ignored
 
 The website is in `site`. The "Pages" workflow publishes it when `site` or `assets` change on `main`.
 
+The app for Android needs the Android SDK with the NDK, Java 21 and the Rust targets `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android`:
+
+```sh
+cargo install --locked cargo-ndk
+cd android
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+`-Ptargets=arm64-v8a` builds for common phones only. The tests draw the pictures of the app if `BORDERUST_PICTURES` names a folder.
+
 ### Versions
 
 - **Release:** `0.1.0`, `0.1.1` and so on. Raise the version in `Cargo.toml`, rewrite `.github/release-notes.md`, then run the "Release" workflow.
 - **Test version:** `0.1.0.1`, `0.1.0.2` and so on, counted from the latest release. The "Test build" workflow builds them after every change to `main`, not for pull requests. The files are attached to the run under "Artifacts" and go to the package `borderust-test`, and programs with **Offer test versions** turned on find them there.
 
 Updates are signed. The workflows need the secret `TAURI_SIGNING_PRIVATE_KEY`. It belongs to `PUBLIC_KEY` in `crates/core/src/update.rs`.
+
+The APK is only built if the secrets `ANDROID_KEYSTORE` (what the second command prints) and `ANDROID_KEYSTORE_PASSWORD` exist, too. The key has to stay the same forever, or Android refuses updates:
+
+```sh
+keytool -genkeypair -keystore borderust.p12 -storetype PKCS12 -alias borderust -keyalg RSA -keysize 4096 -validity 10000 -dname CN=Borderust
+base64 -w0 borderust.p12
+```
 
 ## License
 

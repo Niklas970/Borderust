@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="settings">Einstellungen</string>
+    <string name="back">Zurück</string>
+    <string name="cancel">Abbrechen</string>
+
+    <string name="alone_title">Mit einem Rechner koppeln</string>
+    <string name="alone_hint">Öffne Borderust auf dem Rechner und wähle „Rechner hinzufügen“. Starte dann hier die Suche. Beide müssen im selben Netzwerk sein.</string>
+    <string name="pair">Koppeln</string>
+    <string name="pair_more">Rechner hinzufügen</string>
+    <string name="searching_title">Suche läuft …</string>
+    <string name="searching_hint">Wähle auf dem Rechner in Borderust „Rechner hinzufügen“.</string>
+    <string name="address_label">Nur nötig, wenn der Rechner nicht gefunden wird: seine Adresse</string>
+    <string name="connect">Verbinden</string>
+    <string name="code_title">Auf beiden derselbe Code?</string>
+    <string name="code_hint">%1$s muss dieselben Ziffern zeigen. Dann sitzt niemand dazwischen.</string>
+    <string name="code_same">Ja, derselbe</string>
+    <string name="code_other">Nein, abbrechen</string>
+    <string name="await_title">Fast fertig</string>
+    <string name="await_hint">Bestätige den Code jetzt noch auf %1$s.</string>
+    <string name="failed_title">Das hat nicht geklappt</string>
+    <string name="try_again">Erneut versuchen</string>
+
+    <string name="linked_title">Verbunden mit %1$s</string>
+    <string name="linked_hint">Öffne das Touchpad oder schick etwas hinüber.</string>
+    <plurals name="linked_many">
+        <item quantity="one">Verbunden mit %1$d Rechner</item>
+        <item quantity="other">Verbunden mit %1$d Rechnern</item>
+    </plurals>
+    <string name="waiting_title">Warte auf %1$s</string>
+    <string name="waiting_many">Warte auf deine Rechner</string>
+    <string name="waiting_hint">Starte Borderust auf dem Rechner. Beide müssen im selben Netzwerk sein.</string>
+    <string name="state_linked">Verbunden</string>
+    <string name="state_waiting">Nicht verbunden</string>
+    <string name="state_outdated">Braucht dieselbe Version wie diese App, %1$s</string>
+    <string name="state_outdated_known">Dort läuft Version %1$s, hier %2$s</string>
+    <string name="touchpad">Touchpad und Tastatur</string>
+    <string name="send_files">Dateien senden</string>
+    <string name="send_text">Text senden</string>
+    <string name="fetch">Zwischenablage holen</string>
+    <string name="remove">Entfernen</string>
+    <string name="really_remove">%1$s wirklich entfernen?</string>
+    <string name="keep">Behalten</string>
+    <string name="sending">Schickt Dateien, %1$s von %2$s</string>
+    <string name="receiving">Holt Dateien, %1$s von %2$s</string>
+
+    <string name="text_title">Text für %1$s</string>
+    <string name="text_hint">Landet dort in der Zwischenablage.</string>
+    <string name="text_paste">Kopiertes einfügen</string>
+    <string name="send">Senden</string>
+    <string name="share_title">Wohin?</string>
+    <string name="share_waiting">Geht los, sobald %1$s verbunden ist.</string>
+
+    <string name="text_sent">In der Zwischenablage von %1$s</string>
+    <string name="text_received">Auf dem Rechner kopiert, jetzt hier in der Zwischenablage</string>
+    <string name="nothing_new">Dort wurde nichts Neues kopiert</string>
+    <string name="files_sent">Die Dateien sind angekommen</string>
+    <string name="files_saved">In Downloads/Borderust gespeichert: %1$s</string>
+    <string name="files_failed">Nicht gespeichert: %1$s</string>
+    <string name="files_unreadable">Die Dateien sind nicht lesbar</string>
+
+    <string name="pad_hint">Tippen: Klick. Zwei Finger: scrollen oder per Tippen Rechtsklick. Tippen und halten: ziehen.</string>
+    <string name="pad_busy">Berühre die Fläche, um %1$s zu steuern</string>
+    <string name="pad_lost">%1$s ist nicht verbunden</string>
+    <string name="left_button">Linke Maustaste</string>
+    <string name="right_button">Rechte Maustaste</string>
+    <string name="keyboard">Tastatur</string>
+    <string name="key_control">Strg</string>
+    <string name="key_delete">Entf</string>
+    <string name="key_home" tools:ignore="Typos">Pos1</string>
+    <string name="key_end">Ende</string>
+    <string name="key_left">Pfeil links</string>
+    <string name="key_right">Pfeil rechts</string>
+    <string name="key_up">Pfeil hoch</string>
+    <string name="key_down">Pfeil runter</string>
+
+    <string name="speed">Tempo der Maus</string>
+    <string name="reverse">Scrollen umkehren</string>
+    <string name="layout">Tastaturbelegung des Rechners</string>
+    <string name="layout_hint">Bestimmt, welche Tasten dort deine Buchstaben schreiben.</string>
+    <string name="layout_german">Deutsch</string>
+    <string name="layout_english">Englisch (USA)</string>
+    <string name="background">Im Hintergrund verbunden bleiben</string>
+    <string name="background_hint">Dann können Rechner jederzeit Dateien schicken. Braucht etwas mehr Akku.</string>
+    <string name="version">Version %1$s</string>
+
+    <string name="channel">Verbindung</string>
+    <string name="running">Mit deinen Rechnern verbunden</string>
+    <string name="disconnect">Trennen</string>
+</resources>

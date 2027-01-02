@@ -42,6 +42,7 @@ Stand Dezember 2026.
 - **Die Tastatur kommt mit, oder bleibt.** Sie schreibt dort, wo die Maus ist. Unter Windows folgt sie auf Wunsch dem letzten Klick, auch auf Touchpad oder Touchscreen des anderen Rechners, oder bleibt auf einem Rechner, und ein Tastenkürzel schickt sie hin und her. So tippst du auf dem einen Rechner, während die Maus auf dem anderen ist.
 - **Gemeinsame Zwischenablage.** Kopierte Texte, Bilder und Dateien gehen mit der Maus mit, auf Wunsch nur bei einzelnen Rechnern. Was ein Passwort-Manager als geheim markiert, bleibt da, wo es ist.
 - **Dateien direkt senden.** Such Dateien aus, und sie landen im Download-Ordner des anderen Rechners. Ein Kopieren und Einfügen ist nicht nötig.
+- **Auch vom Handy aus.** Die Android-App ist Touchpad und Tastatur für den PC und schickt Texte und Dateien hin und her. Mehr unter [Handy](#handy).
 - **Frei anordnen.** Im Fenster ziehst du jeden einzelnen Bildschirm dorthin, wo er steht, mit Umschalt den ganzen Rechner. Ein Bildschirm darf auch zwischen zwei Bildschirmen eines anderen Rechners stehen, und mehrere Rechner dürfen eine Reihe bilden.
 - **Einrichtung per Code.** Beide Rechner finden sich im Netzwerk und zeigen denselben sechsstelligen Code. Adressen und Schlüssel musst du nicht abtippen.
 - **Verschlüsselt.** Danach nimmt Borderust nur noch gekoppelte Rechner an.
@@ -102,6 +103,24 @@ Trag im Fenster seine Adresse ein. Auf mindestens einem Rechner muss die Firewal
 
 **Einstellungen → Programm → Selbsttest** prüft das Netzwerk, die Verbindung und was der Desktop erlaubt. **Diagnose kopieren** legt das Ergebnis samt den letzten Fehlern und dem letzten Absturz in die Zwischenablage, zum Beispiel für ein Issue.
 
+## Handy
+
+> Die App erscheint mit der Version nach 0.3.0.
+
+<p align="center"><img src="assets/phone-home.png" width="260" alt="Die App ist mit einem Rechner verbunden"> <img src="assets/phone-pad.png" width="260" alt="Das Touchpad mit Sondertasten"></p>
+
+- **Touchpad und Tastatur.** Ein Finger bewegt die Maus, Tippen klickt, zwei Finger scrollen oder klicken rechts. Die Tastatur des Handys schreibt auf dem PC, dazu gibt es Tasten wie Strg, Alt, Esc und die Pfeile.
+- **Texte.** Ein Text vom Handy landet in der Zwischenablage des PCs, und ein Knopf holt dessen Zwischenablage aufs Handy.
+- **Dateien.** Sie landen auf beiden Seiten im Download-Ordner. Aus anderen Apps geht es auch über **Teilen**.
+
+So richtest du sie ein:
+
+1. `Borderust_*_android.apk` aus den [Releases](https://github.com/Niklas970/Borderust/releases/latest) auf dem Handy öffnen und die Installation aus dieser Quelle erlauben. Nötig ist Android 10 oder neuer.
+2. Am PC **Rechner hinzufügen** wählen, in der App **Koppeln**.
+3. Auf beiden Geräten den Code vergleichen und bestätigen.
+
+Handy und PC müssen im selben Netzwerk sein. Im Gäste-WLAN dürfen sich Geräte oft nicht sehen. Die Maus des PCs kann noch nicht auf das Handy wechseln.
+
 ## Datenschutz
 
 Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Konto, keine Telemetrie und keine Werbung. Borderust fragt nur bei GitHub nach, ob es eine neue Version gibt. Im Netzwerk sichtbar sind der Rechnername und der Fingerabdruck des öffentlichen Schlüssels. Schlüssel und Einstellungen liegen in `%APPDATA%\borderust` oder `~/.config/borderust`. Mehr unter [Sicherheit](SECURITY.md).
@@ -114,6 +133,8 @@ Maus, Tastatur und Zwischenablage bleiben im eigenen Netzwerk. Es gibt kein Kont
 - Eine Tastatur am Linux-Rechner geht immer mit der Maus mit oder bleibt dort, weil der Desktop nur beide zusammen hergibt.
 - Ein Linux-Rechner erfährt nichts von Klicks. Folgt die Tastatur dem letzten Klick, holt sie dort schon eine Bewegung auf dem eigenen Touchpad.
 - Andere Linux-Desktops als KDE sind nicht getestet.
+- Android gibt die Zwischenablage nur der App, die gerade offen ist. Deshalb geht sie beim Handy nicht von selbst mit, sondern auf Knopfdruck.
+- Die Tastatur des Handys kennt auf dem PC die deutsche und die amerikanische Belegung. Andere Zeichen schickst du als Text.
 - Kopierte Dateien: zusammen bis 16 GB, ohne Umstellung 1 GB. Verknüpfungen in Ordnern bleiben außen vor.
 - Passwörter erkennt Borderust nur, wenn der Passwort-Manager sie markiert. Das tut zum Beispiel KeePassXC, Browser-Erweiterungen meist nicht. Selbst markierter Text wird normal geteilt.
 - Unter Linux sperren Spiele im Vollbild die Maus nicht. Die Wartezeit am Rand hilft.
@@ -127,6 +148,8 @@ Rust für Kern und Oberfläche ([iced](https://iced.rs)).
 |---|---|
 | `crates/core` | Suche, Kopplung, verschlüsselte Verbindung, Übergabe, Zwischenablage, Updates, Zugriff auf Maus und Tastatur |
 | `crates/gui` | Das Programm `borderust`: Fenster, Einstellungen, Tray |
+| `crates/mobile` | Der Teil der Handy-App in Rust |
+| `android` | Die App für Android in Kotlin mit Compose |
 | `installer` | Setups für Windows und Linux |
 
 ```sh
@@ -144,12 +167,29 @@ BORDERUST_PICTURES=/tmp/bilder cargo test -p borderust pictures -- --ignored
 
 Die Webseite liegt in `site`. Der Workflow „Pages“ veröffentlicht sie, wenn sich `site` oder `assets` auf `main` ändern.
 
+Die App für Android braucht das Android SDK mit NDK, Java 21 und die Rust-Ziele `aarch64-linux-android`, `armv7-linux-androideabi` und `x86_64-linux-android`:
+
+```sh
+cargo install --locked cargo-ndk
+cd android
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+`-Ptargets=arm64-v8a` baut nur für übliche Handys. Die Bilder der App erzeugen die Tests, wenn `BORDERUST_PICTURES` einen Ordner nennt.
+
 ### Versionen
 
 - **Release:** `0.1.0`, `0.1.1` und so weiter. Version in `Cargo.toml` erhöhen, `.github/release-notes.md` neu schreiben, dann den Workflow „Release“ starten.
 - **Testversion:** `0.1.0.1`, `0.1.0.2` und so weiter, gezählt ab dem letzten Release. Der Workflow „Test build“ baut sie nach jeder Änderung an `main`, nicht für Pull Requests. Die Dateien hängen am jeweiligen Lauf unter „Artifacts“ und landen im Paket `borderust-test`. Dort findet sie das Programm, wenn **Testversionen anbieten** eingeschaltet ist.
 
 Updates sind signiert. Die Workflows brauchen das Secret `TAURI_SIGNING_PRIVATE_KEY`. Es gehört zu `PUBLIC_KEY` in `crates/core/src/update.rs`.
+
+Die APK entsteht nur, wenn es auch die Secrets `ANDROID_KEYSTORE` (die Ausgabe des zweiten Befehls) und `ANDROID_KEYSTORE_PASSWORD` gibt. Der Schlüssel muss für immer derselbe bleiben, sonst nimmt Android keine Updates an:
+
+```sh
+keytool -genkeypair -keystore borderust.p12 -storetype PKCS12 -alias borderust -keyalg RSA -keysize 4096 -validity 10000 -dname CN=Borderust
+base64 -w0 borderust.p12
+```
 
 ## Lizenz
 

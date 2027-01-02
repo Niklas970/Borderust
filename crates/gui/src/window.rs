@@ -504,10 +504,10 @@ impl Window {
             page(
                 tr!("Suche läuft …", "Searching …"),
                 tr!(
-                    "Starte Borderust jetzt auch auf dem anderen Rechner. War er schon \
-                     gekoppelt, wähle dort „Rechner hinzufügen“.",
-                    "Now start Borderust on the other computer, too. If it was paired before, \
-                     choose “Add computer” there."
+                    "Starte Borderust jetzt auch auf dem anderen Rechner oder Handy. War es \
+                     schon gekoppelt, wähle dort „Rechner hinzufügen“.",
+                    "Now start Borderust on the other computer or phone, too. If it was paired \
+                     before, choose “Add computer” there."
                 ),
                 choices,
             ),
@@ -737,24 +737,31 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
             );
         }
         Place::Visited(who) => {
+            let computer = overview.computers.iter().find(|c| c.fingerprint == who);
+            let hint = if computer.is_some_and(|c| c.phone) {
+                tr!(
+                    "Das Touchpad auf dem Handy bewegt gerade die Maus.",
+                    "The touchpad on the phone moves the mouse right now."
+                )
+            } else {
+                tr!(
+                    "Die Maus geht über den Rand wieder zurück.",
+                    "The mouse goes back over the edge."
+                )
+            };
             let name = name(who);
             return (
                 tr!(
                     "{name} steuert diesen Rechner",
                     "{name} controls this computer"
                 ),
-                typing.unwrap_or_else(|| {
-                    tr!(
-                        "Die Maus geht über den Rand wieder zurück.",
-                        "The mouse goes back over the edge."
-                    )
-                }),
+                typing.unwrap_or(hint),
             );
         }
         Place::Home => {}
     }
     let in_state = |state| overview.computers.iter().filter(move |c| c.state == state);
-    let linked: Vec<_> = in_state(LinkState::Linked).collect();
+    let (phones, linked): (Vec<_>, Vec<_>) = in_state(LinkState::Linked).partition(|c| c.phone);
     if let [computer] = linked[..] {
         let name = &computer.name;
         let mut edges: Vec<_> = plan.ways();
@@ -790,6 +797,15 @@ fn headline(overview: &Overview, plan: &Plan) -> (String, String) {
                     "Move the mouse over an edge to switch."
                 )
             }),
+        );
+    }
+    if let Some(Computer { name, .. }) = phones.first() {
+        return (
+            tr!("Verbunden mit {name}", "Connected to {name}"),
+            tr!(
+                "Das Handy kann diesen Rechner steuern und Dateien schicken.",
+                "The phone can control this computer and send files."
+            ),
         );
     }
     if let Some(computer) = in_state(LinkState::Outdated).next() {
@@ -1114,6 +1130,7 @@ mod tests {
             can_wake: true,
             transfer: None,
             version: None,
+            phone: false,
         }
     }
 
@@ -1139,6 +1156,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: None,
             feel: Feel::default(),
+            phone: false,
             passage: None,
             shortcut: None,
             clipboard: true,
@@ -1455,6 +1473,15 @@ mod tests {
                 computer("werkstatt", Edge::Left),
             ]
         };
+        let with_phone = || {
+            let phone = Computer {
+                phone: true,
+                monitors: vec![],
+                can_wake: false,
+                ..computer("Pixel 9", Edge::Left)
+            };
+            vec![computer(PEER, Edge::Right), phone]
+        };
         let check = |outcome, title: &str, detail: &str| Check {
             outcome,
             title: title.into(),
@@ -1544,6 +1571,13 @@ mod tests {
                 "blue",
                 Page::Main,
                 on(Place::Visited, three()),
+            ),
+            (
+                "phone",
+                "",
+                "",
+                Page::Main,
+                sharing(Place::Home, with_phone()),
             ),
             ("check", "github", "", Page::Check, Status::Checked(checks)),
         ] {

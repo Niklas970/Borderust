@@ -46,6 +46,14 @@ pub struct Peer {
     /// Copied things go there and come from there, if the settings allow it.
     #[serde(default = "yes")]
     pub clipboard: bool,
+    /// Has no screen for the mouse, but can control this computer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub phone: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {
@@ -308,6 +316,9 @@ impl Config {
 
     /// Learns which monitors a computer has. A new one gets its place now.
     pub fn see(&mut self, who: Who, monitors: &[Rect]) {
+        if let Some(peer) = who.and_then(|who| self.peer_mut(who)) {
+            peer.phone = monitors.is_empty();
+        }
         if self.plan.knows(who) {
             self.plan.update(who, monitors);
         } else if let Some(who) = who {
@@ -486,6 +497,7 @@ mod tests {
             address: "192.168.1.20:24850".parse().unwrap(),
             mac: Some([1, 2, 3, 4, 5, 6]),
             feel: Feel::default(),
+            phone: false,
             passage: None,
             shortcut: None,
             clipboard: true,

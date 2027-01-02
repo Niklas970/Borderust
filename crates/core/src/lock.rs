@@ -118,3 +118,20 @@ mod system {
         Ok(())
     }
 }
+
+/// An app may neither lock a phone nor does it need to know.
+#[cfg(target_os = "android")]
+mod system {
+    use anyhow::{Result, bail};
+    use tokio::sync::mpsc::UnboundedSender;
+
+    #[allow(clippy::unused_async)]
+    pub async fn watch(_: UnboundedSender<()>) -> Result<()> {
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async)]
+    pub async fn lock() -> Result<()> {
+        bail!("not on a phone")
+    }
+}

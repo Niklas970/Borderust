@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Borderust</string>
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="alone_title">Pair with a computer</string>
+    <string name="alone_hint">On the computer, open Borderust and choose “Add computer”. Then start the search here. Both have to be in the same network.</string>
+    <string name="pair">Pair</string>
+    <string name="pair_more">Add computer</string>
+    <string name="searching_title">Searching …</string>
+    <string name="searching_hint">On the computer, choose “Add computer” in Borderust.</string>
+    <string name="address_label">Only needed if the computer is not found: its address</string>
+    <string name="address_example" translatable="false">192.168.1.20</string>
+    <string name="connect">Connect</string>
+    <string name="code_title">Same code on both?</string>
+    <string name="code_hint">%1$s has to show the same digits. Then nobody is in between.</string>
+    <string name="code_same">Yes, the same</string>
+    <string name="code_other">No, cancel</string>
+    <string name="await_title">Almost done</string>
+    <string name="await_hint">Now confirm the code on %1$s, too.</string>
+    <string name="failed_title">That did not work</string>
+    <string name="try_again">Try again</string>
+
+    <string name="linked_title">Connected to %1$s</string>
+    <string name="linked_hint">Open the touchpad or send something over.</string>
+    <plurals name="linked_many">
+        <item quantity="one">Connected to %1$d computer</item>
+        <item quantity="other">Connected to %1$d computers</item>
+    </plurals>
+    <string name="waiting_title">Waiting for %1$s</string>
+    <string name="waiting_many">Waiting for your computers</string>
+    <string name="waiting_hint">Start Borderust on the computer. Both have to be in the same network.</string>
+    <string name="state_linked">Connected</string>
+    <string name="state_waiting">Not connected</string>
+    <string name="state_outdated">Needs the same version as this app, %1$s</string>
+    <string name="state_outdated_known">Runs version %1$s, this app is %2$s</string>
+    <string name="touchpad">Touchpad and keyboard</string>
+    <string name="send_files">Send files</string>
+    <string name="send_text">Send text</string>
+    <string name="fetch">Get clipboard</string>
+    <string name="remove">Remove</string>
+    <string name="really_remove">Really remove %1$s?</string>
+    <string name="keep">Keep</string>
+    <string name="sending">Sending files, %1$s of %2$s</string>
+    <string name="receiving">Receiving files, %1$s of %2$s</string>
+
+    <string name="text_title">Text for %1$s</string>
+    <string name="text_hint">Lands in the clipboard there.</string>
+    <string name="text_paste">Insert what was copied</string>
+    <string name="send">Send</string>
+    <string name="share_title">Where to?</string>
+    <string name="share_waiting">Goes off as soon as %1$s is connected.</string>
+
+    <string name="text_sent">In the clipboard of %1$s</string>
+    <string name="text_received">Copied on the computer, now in the clipboard here</string>
+    <string name="nothing_new">Nothing new was copied there</string>
+    <string name="files_sent">The files have arrived</string>
+    <string name="files_saved">Saved in Downloads/Borderust: %1$s</string>
+    <string name="files_failed">Could not save: %1$s</string>
+    <string name="files_unreadable">Could not read the files</string>
+
+    <string name="pad_hint">Tap: click. Two fingers: scroll, or tap for a right click. Tap and hold: drag.</string>
+    <string name="pad_busy">Touch here to control %1$s</string>
+    <string name="pad_lost">%1$s is not connected</string>
+    <string name="left_button">Left mouse button</string>
+    <string name="right_button">Right mouse button</string>
+    <string name="keyboard">Keyboard</string>
+    <string name="key_escape" translatable="false">Esc</string>
+    <string name="key_tab" translatable="false">Tab</string>
+    <string name="key_control">Ctrl</string>
+    <string name="key_alt" translatable="false">Alt</string>
+    <string name="key_super" translatable="false">Win</string>
+    <string name="key_delete">Del</string>
+    <string name="key_home">Home</string>
+    <string name="key_end">End</string>
+    <string name="key_left">Arrow left</string>
+    <string name="key_right">Arrow right</string>
+    <string name="key_up">Arrow up</string>
+    <string name="key_down">Arrow down</string>
+
+    <string name="speed">Speed of the mouse</string>
+    <string name="reverse">Reverse scrolling</string>
+    <string name="layout">Keyboard layout of the computer</string>
+    <string name="layout_hint">Decides which keys write your letters there.</string>
+    <string name="layout_german">German</string>
+    <string name="layout_english">English (US)</string>
+    <string name="background">Stay connected in the background</string>
+    <string name="background_hint">Then computers can send files at any time. Needs a little more battery.</string>
+    <string name="version">Version %1$s</string>
+
+    <string name="channel">Connection</string>
+    <string name="running">Connected to your computers</string>
+    <string name="disconnect">Disconnect</string>
+</resources>
