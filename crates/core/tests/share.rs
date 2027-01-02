@@ -99,6 +99,7 @@ impl Computer {
                 address: "127.0.0.1:1".parse().unwrap(),
                 mac: None,
                 feel: Feel::default(),
+                phone: false,
                 passage: None,
                 shortcut: None,
                 clipboard: true,

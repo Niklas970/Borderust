@@ -229,6 +229,11 @@ impl Screen {
         Ok(Self { monitors })
     }
 
+    /// Of a phone: no mouse can go there.
+    pub const fn none() -> Self {
+        Self { monitors: vec![] }
+    }
+
     pub fn monitors(&self) -> &[Rect] {
         &self.monitors
     }
@@ -274,7 +279,8 @@ impl Screen {
 
     /// Middle of the first monitor.
     pub fn center(&self) -> Point {
-        self.monitors[0].center()
+        let first = self.monitors.first();
+        first.map_or(Point { x: 0.0, y: 0.0 }, Rect::center)
     }
 }
 

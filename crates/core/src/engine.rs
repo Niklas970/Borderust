@@ -446,6 +446,9 @@ impl Engine {
 
     fn entered(&mut self, from: Fingerprint, turn: u32, at: Point) -> Vec<Output> {
         let refusal = Output::Send(from, Message::Leave { turn });
+        if self.screen.monitors().is_empty() {
+            return vec![refusal];
+        }
         match self.place() {
             // Both mice crossed at the same moment. Both stay at home.
             Place::Away(peer) if peer == from => {

@@ -225,3 +225,27 @@ mod system {
         }
     }
 }
+
+/// The app for phones sees to this itself.
+#[cfg(target_os = "android")]
+mod system {
+    use anyhow::{Result, bail};
+    use tokio::sync::watch;
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn watch(_: &watch::Sender<bool>) -> Result<()> {
+        let _ = super::IDLE;
+        Ok(())
+    }
+
+    pub struct Hold;
+
+    impl Hold {
+        #[allow(clippy::unused_async)]
+        pub async fn new() -> Result<Self> {
+            bail!("not on a phone")
+        }
+
+        pub fn again(&mut self) {}
+    }
+}

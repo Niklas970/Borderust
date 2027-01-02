@@ -1,7 +1,7 @@
 name: Build
 
-# Builds the setups for Windows and Linux and the Linux program itself, which
-# updates from inside the program use. Used by "Test build" and
+# Builds the setups for Windows and Linux, the Linux program itself, which
+# updates from inside the program use, and the app for Android. Used by "Test build" and
 # "Release", so both ship exactly the same thing.
 on:
   workflow_call:
@@ -12,6 +12,11 @@ on:
         type: string
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      ANDROID_KEYSTORE:
+        description: The keystore for the Android app in Base64
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
         required: false
 
 permissions:
@@ -85,5 +90,42 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: borderust-linux
+          path: Borderust_*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+    steps:
+      # Android only replaces an app by one with the same key. An app with
+      # another key would have to be removed before every update.
+      - if: env.ANDROID_KEYSTORE == ''
+        run: echo "::notice::No app for Android, because the secret ANDROID_KEYSTORE is missing"
+      - if: env.ANDROID_KEYSTORE != ''
+        uses: actions/checkout@v7
+      - if: env.ANDROID_KEYSTORE != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - if: env.ANDROID_KEYSTORE != ''
+        uses: Swatinem/rust-cache@v2
+      - if: env.ANDROID_KEYSTORE != ''
+        run: cargo install --locked cargo-ndk@4.1.2
+      - if: env.ANDROID_KEYSTORE != ''
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/borderust.p12
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$ANDROID_KEYSTORE_FILE"
+          ./gradlew :app:assembleRelease
+          rm "$ANDROID_KEYSTORE_FILE"
+          cp app/build/outputs/apk/release/app-release.apk "../Borderust_${BORDERUST_BUILD_NAME}_android.apk"
+      - if: env.ANDROID_KEYSTORE != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: borderust-android
           path: Borderust_*
           if-no-files-found: error

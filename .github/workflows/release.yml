@@ -54,6 +54,8 @@ jobs:
       name: ${{ needs.version.outputs.version }}
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
 
   # Separate job so only it can write to the repository.
   release:
@@ -78,7 +80,10 @@ jobs:
           cd release
           windows="Borderust_${VERSION}_x64-setup.exe"
           linux="Borderust_${VERSION}_linux-x86_64"
+          android="Borderust_${VERSION}_android.apk"
           files=("$windows" "${linux}-setup.run" "$linux")
+          # Only there if the repository has a key for it.
+          [ -f "$android" ] && files+=("$android")
           if [ -f "$windows.sig" ] && [ -f "$linux.sig" ]; then
             files+=(latest.json)
           elif [ "$PRIVATE" = true ]; then

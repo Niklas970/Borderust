@@ -13,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(not(target_os = "android"))]
 use crate::{
     config::Settings,
     selftest::{Check, Outcome},
@@ -43,6 +44,7 @@ pub fn count_key(station: Station, pressed: bool) {
     KEYS[station as usize][usize::from(!pressed)].fetch_add(1, Ordering::Relaxed);
 }
 
+#[cfg(not(target_os = "android"))]
 fn keys() -> String {
     use Station::{Imitated, Read, Received, Refused};
     let counts = [Read, Received, Imitated, Refused].map(|station| {
@@ -58,12 +60,34 @@ fn keys() -> String {
 
 pub fn note(text: impl AsRef<str>) {
     let line = format!("{} {}", time(SystemTime::now()), text.as_ref());
-    eprintln!("{line}");
+    print(&line);
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
     if notes.len() == LONGEST {
         notes.pop_front();
     }
     notes.push_back(line);
+}
+
+#[cfg(not(target_os = "android"))]
+fn print(line: &str) {
+    eprintln!("{line}");
+}
+
+/// Android throws away what goes to the standard error, but keeps its own log.
+#[cfg(target_os = "android")]
+fn print(line: &str) {
+    use std::ffi::{CString, c_char, c_int};
+
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    const INFO: c_int = 4;
+
+    if let Ok(line) = CString::new(line) {
+        // SAFETY: both texts end with a zero and live until the call is over.
+        unsafe { __android_log_write(INFO, c"borderust".as_ptr(), line.as_ptr()) };
+    }
 }
 
 /// How the program ended last time, if it crashed.
@@ -103,6 +127,7 @@ fn last_crash(file: &Path) -> Option<String> {
 }
 
 /// Everything that helps to find a mistake, ready for an issue on GitHub.
+#[cfg(not(target_os = "android"))]
 pub fn report(version: &str, settings: &Settings, checks: &[Check]) -> String {
     let mut lines = vec![
         format!("Borderust {version}"),
@@ -127,6 +152,7 @@ pub fn report(version: &str, settings: &Settings, checks: &[Check]) -> String {
 }
 
 /// The home folder contains the name of the user.
+#[cfg(not(target_os = "android"))]
 fn without_home(text: String) -> String {
     let home = std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok());
     match home {
